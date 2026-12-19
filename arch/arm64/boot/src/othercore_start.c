@@ -135,8 +135,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			watching_only = 1;
 			daif = READ_SYSREG(DAIF);
 			__asm__ volatile ("msr daifset, #0xf");
-			group1 = READ_SYSREG(S3_0_C12_C12_7);          /* ICC_IGRPEN1_EL1 */
-			__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" ((uint64_t)0));
+			if ((READ_SYSREG(S3_0_C0_C4_0) >> 24) & 0xf) { /* hakios-t813: ID_AA64PFR0_EL1.GIC: no ICC_* on GICv2 */
+				group1 = READ_SYSREG(S3_0_C12_C12_7);          /* ICC_IGRPEN1_EL1 */
+				__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" ((uint64_t)0));
+			}
 		}
 		/* both are written by a core with its caches off: look at memory, not at our copy */
 		flush_dcache((uint64_t)(uintptr_t)&other_cpu_done, (uint64_t)(uintptr_t)&other_cpu_done + 8);
@@ -214,7 +216,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	running_live = NULL;
 
 	if (watching_only) {
-		__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" (group1));
+		if ((READ_SYSREG(S3_0_C0_C4_0) >> 24) & 0xf) { /* hakios-t813 */
+			__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" (group1));
+		}
 		__asm__ volatile ("msr daif, %0" : : "r" (daif));
 	}
 	/* hakios: report the core-200 PAC probe (written by the stub with its caches off) */
