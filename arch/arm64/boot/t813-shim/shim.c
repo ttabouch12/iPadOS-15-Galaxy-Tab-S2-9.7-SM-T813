@@ -43,7 +43,9 @@ extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
 extern volatile uint32_t kick_frames, kick_frames_limit;
+#ifndef AUTO_RETURN_S
 #define AUTO_RETURN_S	600	/* an XNU run ends with the refresher core rebooting into TWRP */
+#endif
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
@@ -222,41 +224,72 @@ static void say(const char *s, uint64_t v)
 #define A53_RCG		0x0b111050UL
 static uint32_t s6_raw, s5_now;	/* a53_supply(): VDD_MX as found, S5 as set, for the log */
 static uint32_t a53_mhz10;	/* the rate set, in tenths of MHz, for the log */
-static int a53_clock(uint32_t L)
+/* pll: its base; rcg: the mux it feeds (source 5 = the PLL's early output); clear, set: USER_CTL; cfg: CONFIG_CTL */
+static int cpu_pll(uintptr_t pll, uintptr_t rcg, uint32_t L, uint32_t clear, uint32_t set, uint32_t cfg)
 {
-	uint32_t v;
 	int n;
 
 	if (L == 0)
 		return 0;
-	w32(A53_PLL + 0x0, 0);					/* MODE: off, in reset */
-	v = r32(A53_PLL + 0x10);				/* USER_CTL */
-	v &= ~((3u << 20) | (7u << 12) | (3u << 8));		/* vco, pre div, post div */
-	v |= (1u << 8) | (1u << 3) | (1u << 0);			/* post div field 1, early and main outputs */
-	w32(A53_PLL + 0x10, v);
-	w32(A53_PLL + 0x14, 0x00341600);			/* CONFIG_CTL */
-	w32(A53_PLL + 0x4, L);					/* L */
-	w32(A53_PLL + 0x8, 0);					/* M */
-	w32(A53_PLL + 0xc, 1);					/* N */
+	w32(pll + 0x0, 0);					/* MODE: off, in reset */
+	w32(pll + 0x10, (r32(pll + 0x10) & ~clear) | set);
+	w32(pll + 0x14, cfg);
+	w32(pll + 0x4, L);
+	w32(pll + 0x8, 0);					/* M */
+	w32(pll + 0xc, 1);					/* N */
 	__asm__ volatile("dsb sy");
-	w32(A53_PLL + 0x0, (1u << 2) | (1u << 1));		/* RESET_N | BYPASSNL */
+	w32(pll + 0x0, 1u << 1);				/* BYPASSNL, 10 us, RESET_N, 50 us at least, then the lock */
+	__asm__ volatile("dsb sy");
+	delay_us(10);
+	w32(pll + 0x0, (1u << 2) | (1u << 1));
 	__asm__ volatile("dsb sy");
 	delay_us(100);
-	for (n = 0; n < 200 && !(r32(A53_PLL + 0x1c) & (1u << 16)); n++)
+	for (n = 0; n < 500 && !(r32(pll + 0x1c) & (1u << 16)); n++)
 		delay_us(1);
-	if (!(r32(A53_PLL + 0x1c) & (1u << 16)))
+	if (!(r32(pll + 0x1c) & (1u << 16)))
 		return -1;					/* not locked: the cores stay where they are */
-	w32(A53_PLL + 0x0, (1u << 2) | (1u << 1) | (1u << 0));	/* | OUTCTRL */
+	w32(pll + 0x0, (1u << 2) | (1u << 1) | (1u << 0));	/* | OUTCTRL */
 	__asm__ volatile("dsb sy");
-	w32(A53_RCG + 0x4, (5u << 8) | 1);			/* CFG: source 5 (the PLL), divider 1 */
-	__asm__ volatile("dsb sy");
-	w32(A53_RCG, r32(A53_RCG) | 1);				/* CMD: update */
-	for (n = 0; n < 500 && (r32(A53_RCG) & 1); n++)
-		delay_us(1);
-	if (r32(A53_RCG) & 1)
-		return -2;
-	a53_mhz10 = L * 192;
-	return 1;
+	/* CFG: source 5 (the PLL), its divider in halves less one: over 4, 3, 2, 1.5, 1, so the load on the supply comes in steps */
+	static const uint8_t div[] = { 7, 5, 3, 2, 1 };
+	for (const uint8_t *d = div; d < div + 5; d++) {
+		w32(rcg + 0x4, (5u << 8) | *d);
+		__asm__ volatile("dsb sy");
+		w32(rcg, r32(rcg) | 1);				/* CMD: update */
+		for (n = 0; n < 500 && (r32(rcg) & 1); n++)
+			delay_us(1);
+		if (r32(rcg) & 1)
+			break;
+		delay_us(50);
+	}
+	return r32(rcg) & 1 ? -2 : 1;
+}
+static int a53_clock(uint32_t L)
+{
+	int r = cpu_pll(A53_PLL, A53_RCG, L, (3u << 20) | (7u << 12) | (3u << 8), (1u << 8) | (1u << 3) | 1u, 0x00341600);
+
+	if (r == 1)
+		a53_mhz10 = L * 192;
+	return r;
+}
+/* the A72s (c1: a72ss_hf_pll) and the interconnect between the clusters (cci_sr_pll), from the same file */
+#ifndef A72_L
+#define A72_L		0	/* 91 = 1747.2 MHz (speed bin 0's most), 72 = 1382.4; 0: left as found */
+#endif
+#ifndef CCI_L
+#define CCI_L		0	/* 32 = 614.4 MHz, the table's most */
+#endif
+#define A72_PLL		0x0b016000UL
+#define A72_RCG		0x0b011050UL
+#define CCI_PLL		0x0b1d0000UL
+#define CCI_RCG		0x0b1d1050UL
+static int a72_clock(uint32_t L)
+{
+	return cpu_pll(A72_PLL, A72_RCG, L, (3u << 28) | (1u << 12) | (3u << 8), (1u << 20) | (1u << 8) | (1u << 3) | 1u, 0x04e0405d);
+}
+static int cci_clock(uint32_t L)
+{
+	return cpu_pll(CCI_PLL, CCI_RCG, L, (3u << 20) | (7u << 12) | (3u << 8), (1u << 20) | (1u << 8) | (1u << 3) | 1u, 0x00141400);
 }
 
 static void note(const char *s)
@@ -1158,6 +1191,34 @@ static uint32_t a53_supply(void)
 	delay_us(200);
 	return FTS_UV(back) >= 1160000 ? 73 : FTS_UV(back) >= 1100000 ? 62 : 52;
 }
+/* The A72s' supply, PM8004 S2 (SID 5, 0x1700), the same way; gives the microvolts reached, 0 for none. After a53_supply(). */
+static uint32_t a72_supply(uint32_t uv)
+{
+	uint8_t type = 0, range = 1, v = 0;
+	uint32_t target = (uv - 80000) / 5000, mx = s6_raw & 0xff;
+
+	if (mx == 0 || uv > 1165000 || spmi_read(5, 0x1705, &type) || type != 9 || spmi_read(5, 0x1740, &range) || range != 0 ||
+	    spmi_read(5, 0x1741, &v) || mx < target)
+		return 0;
+	if (spmi_read(5, 0x1745, &type) == 0)
+		say("t813 shim: S2 mode was ", type);
+	(void)spmi_write(5, 0x1745, 0x80);				/* forced PWM: no low-power mode under these cores */
+	while (v < target) {
+		v = target - v > 5 ? v + 5 : target;
+		if (spmi_write(5, 0x1741, v))
+			return 0;
+		delay_us(100);
+	}
+	if (spmi_read(5, 0x1741, &v) || v < target)
+		return 0;
+	delay_us(200);
+	return FTS_UV(v);
+}
+#include "gpu_probe.c"
+#include "gpu_cp.c"
+#ifdef CCTEST
+#include "cct.c"
+#endif
 /* ------------------------------------------------------------------ main */
 void shim_main(uint64_t dtb, uint64_t here)
 {
@@ -1171,6 +1232,9 @@ void shim_main(uint64_t dtb, uint64_t here)
 		say("t813 shim: A53 clock result ", (uint32_t)r);
 		say("t813 shim: A53 MHz x10 ", a53_mhz10);
 	}
+	/* (the A72s' clock is raised only once they run: the firmware powers their cluster up at a voltage of its own) */
+	say("t813 shim: CCI rcg cfg before ", r32(CCI_RCG + 4)); say("t813 shim: A72 rcg cfg before ", r32(A72_RCG + 4));
+	say("t813 shim: CCI clock result ", (uint32_t)cci_clock(CCI_L));
 	display_init();
 	/* CPU clocks as the boot loader left them (read only): MSM8976 C0 (A53) and C1 (A72) PLLs, their muxes;
 	 * MHz = L x 19.2 when the mux (bits 10:8) selects source 3 (the PLL's main output) */
@@ -1200,11 +1264,27 @@ void shim_main(uint64_t dtb, uint64_t here)
 	delay_us(50000);
 	say("  refresher core 3: CPU_ON returned ", on);
 	say("  refresher frames after 50 ms: ", kick_frames);
+#ifdef CCTEST
+	kick_frames_limit = 90 * 60;
+#ifndef NOCCT
+	cct_run();
+#endif
+	gpu_probe();
+	gpu_cp();
+	if (auto_return_ok)
+		reboot_to_twrp();
+	stop("cluster coherency test done");
+#endif
 #if TOUCH_PROBE
 	touch_probe();
 	stop("touch probe build: take a photo of this screen, then reboot to TWRP (Vol Up + Home + Power)");
 #endif
 
+#ifdef GPU_ON
+	gpu_probe();				/* its power and clocks; XNU's driver (gpu=1 gpu_fw=0x21830000) does the rest */
+	gpu_smmu_secure();
+	gpu_firmware();
+#endif
 	sd_power();
 	uint64_t psize = (uint64_t)(payload_bin_end - payload_bin);
 	if (rd32(payload_bin) != 0x50554e58)		/* "XNUP" */
