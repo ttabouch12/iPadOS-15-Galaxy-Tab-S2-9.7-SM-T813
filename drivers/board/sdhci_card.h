@@ -1,12 +1,13 @@
 /*
  * An SD card (SDHC, SDXC) behind the second SDHCI controller of an MSM8976, as board/sdhci.c drives it: polled, the data
- * through the controller's buffer (no DMA), 4 bits wide at 50 MHz ("high speed", 3 V signals). Included by board/sdhci.c.
+ * by the controller's own DMA (ADMA2), 4 bits wide at 50 MHz ("high speed", 3 V signals). Included by board/sdhci.c.
  *
  * The card's two supplies and its power cycle are the boot shim's (arch/arm64/boot/t813-shim/shim.c, sd_power()): the
  * card must come here freshly powered, as one that was switched to 1.8 V signals stays so until it loses its power.
  *
  * Registers: the SD Host Controller specification 3.0; the wrapper's and the clock's, Linux's sdhci-msm.c and
- * gcc-msm8976.c. shortcut: 50 MHz and PIO, some 20 MB/s at a whole core; SDR104 and ADMA when that is too slow.
+ * gcc-msm8976.c. (Through the controller's buffer, word by word, a read came to 1.3 MB/s: a
+ * register costs 3 us on this bus.) shortcut: 50 MHz, some 20 MB/s; SDR104 at 1.8 V when that is too slow.
  */
 
 /* the clock: SDC2's root clock generator and its two branches, in the GCC */
@@ -44,6 +45,7 @@
 #define R3                      0x02
 #define DATA                    0x20
 
+#define MODE_DMA                (1u << 0)
 #define MODE_COUNT              (1u << 1)
 #define MODE_AUTO_STOP          (1u << 2)
 #define MODE_READ               (1u << 4)
@@ -159,6 +161,39 @@ command(uint32_t index, uint32_t argument, uint32_t response, uint32_t mode)
 	return true;
 }
 
+/*
+ * The DMA's list of where the data lies, a piece for each page of it (ADMA2: attributes and length, address). The
+ * controller does not see the caches: what it is to read is written back first, and what it wrote is read from memory.
+ */
+#define PIECES                  33
+struct piece { uint32_t what, address; };
+static struct piece pieces[PIECES] __attribute__((aligned(64)));
+extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);      /* osfmk/arm64/caches_asm.s */
+
+static bool
+dma_prepare(uint8_t *data, uint32_t bytes)
+{
+	unsigned n = 0;
+
+	for (uint32_t done = 0, length; done < bytes; done += length, n++) {
+		vm_offset_t at = (vm_offset_t)data + done;
+		uint64_t physical = kvtophys(at);
+
+		length = MIN(bytes - done, 4096 - (uint32_t)(at & 4095));
+		if (physical == 0 || physical >> 32 != 0 || n == PIECES) {
+			return false;
+		}
+		pieces[n].what = length << 16 | 0x21 | (done + length == bytes ? 2 : 0);        /* valid, a transfer; the last */
+		pieces[n].address = (uint32_t)physical;
+	}
+	FlushPoC_DcacheRegion((vm_offset_t)pieces, sizeof(pieces));
+	FlushPoC_DcacheRegion((vm_offset_t)data, bytes);
+	w32(hc + 0x58, (uint32_t)kvtophys((vm_offset_t)pieces));
+	w32(hc + 0x5c, 0);
+	w8(HOST_CONTROL, (uint8_t)((r8(HOST_CONTROL) & ~0x18) | 2 << 3));
+	return true;
+}
+
 /* COUNT blocks of SIZE bytes, read or written by command INDEX */
 static bool
 transfer(uint32_t index, uint32_t argument, uint8_t *data, uint32_t size, uint32_t count, bool write)
@@ -172,6 +207,19 @@ transfer(uint32_t index, uint32_t argument, uint8_t *data, uint32_t size, uint32
 		return failed("not sent", index, argument);
 	}
 	w32(BLOCK_SIZE, size | count << 16);
+	if (size == 512 && ((vm_offset_t)data & 63) == 0 && dma_prepare(data, size * count)) {
+		if (!command(index, argument, R1 | DATA, mode | MODE_DMA)) {
+			return false;
+		}
+		if (!wait_status(DONE_TRANSFER, 2000000)) {
+			return failed("the transfer does not end", index, argument);
+		}
+		w32(STATUS, ~0u);
+		if (!write) {
+			FlushPoC_DcacheRegion((vm_offset_t)data, size * count);
+		}
+		return true;
+	}
 	if (!command(index, argument, R1 | DATA, mode)) {
 		return false;
 	}

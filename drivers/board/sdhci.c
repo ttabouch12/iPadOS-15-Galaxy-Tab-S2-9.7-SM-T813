@@ -19,6 +19,7 @@
 #include <sys/disk.h>
 #include <sys/errno.h>
 #include <sys/systm.h>
+#include <vm/pmap.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
 
