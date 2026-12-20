@@ -262,7 +262,7 @@ touch_library(vfs_context_t ctx)
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
-		strlcpy(exec_inject_conf, TOUCH15 " backboardd", sizeof(exec_inject_conf));
+		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard", sizeof(exec_inject_conf));
 	}
 	kfree_data(whole, TOUCH15_SIZE);
 	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);
