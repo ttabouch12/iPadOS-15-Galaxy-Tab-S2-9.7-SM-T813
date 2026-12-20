@@ -74,12 +74,16 @@ extern IOHIDEventRef IOHIDEventCreateDigitizerEvent(CFAllocatorRef allocator, ui
 extern IOHIDEventRef IOHIDEventCreateDigitizerFingerEvent(CFAllocatorRef allocator, uint64_t time, uint32_t index, uint32_t identity,
     uint32_t event_mask, double x, double y, double z, double tip_pressure, double twist, Boolean range, Boolean touch,
     uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateKeyboardEvent(CFAllocatorRef allocator, uint64_t time, uint32_t usage_page, uint32_t usage,
+    Boolean down, uint32_t options);
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
 extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
 
 #define HID_CLIENT_SIMPLE               4       /* a client that only sends */
 #define HID_PAGE_DIGITIZER              0x0d
 #define HID_USAGE_TOUCH_SCREEN          0x04
+#define HID_PAGE_CONSUMER               0x0c
+#define HID_USAGE_CONSUMER_CONTROL      0x01
 #define DIGITIZER_HAND                  3       /* kIOHIDDigitizerTransducerTypeHand */
 #define DIGITIZER_RANGE                 0x1     /* event mask: what has changed */
 #define DIGITIZER_TOUCH                 0x2
@@ -293,12 +297,31 @@ open_touch_device(void)
 	return device;
 }
 
+/* the tablet's keys, which come on the same device as the touches */
+static void
+send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
+{
+	static const uint32_t usages[] = {
+		[HAKIOS_BUTTON_LOCK] = 0x30, [HAKIOS_BUTTON_VOLUME_UP] = 0xe9, [HAKIOS_BUTTON_VOLUME_DOWN] = 0xea,
+		[HAKIOS_BUTTON_HOME] = 0x40,
+	};
+	IOHIDEventRef event;
+
+	if (t->finger >= sizeof(usages) / sizeof(usages[0]) || usages[t->finger] == 0) {
+		return;
+	}
+	event = IOHIDEventCreateKeyboardEvent(NULL, t->time, HID_PAGE_CONSUMER, usages[t->finger], t->type == HAKIOS_BUTTON_DOWN, 0);
+	IOHIDEventSetIntegerValue(event, FIELD_IS_BUILT_IN, 1);
+	IOHIDVirtualServiceClientDispatchEvent(buttons, event);
+	CFRelease(event);
+}
+
 static void *
 input_thread(__unused void *arg)
 {
 	static const int types[] = { HID_CLIENT_SIMPLE };
 	IOHIDEventSystemClientRef client = NULL;
-	IOHIDServiceClientRef screen = NULL;
+	IOHIDServiceClientRef screen = NULL, buttons = NULL;
 	struct hakios_touch t;
 
 	pthread_setname_np("hakios input");
@@ -316,7 +339,8 @@ input_thread(__unused void *arg)
 		}
 	}
 	if (screen != NULL) {
-		say("hakios: input: touch screen service %p\n", (void *)screen);
+		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
 	} else {
 		return NULL;
 	}
@@ -328,6 +352,13 @@ input_thread(__unused void *arg)
 			return NULL;
 		}
 		while (read(device, &t, sizeof(t)) == (long)sizeof(t)) {
+			if (t.type == HAKIOS_BUTTON_DOWN || t.type == HAKIOS_BUTTON_UP) {
+				say("hakios: input: button %u %s\n", t.finger, t.type == HAKIOS_BUTTON_DOWN ? "DOWN" : "UP");
+				if (buttons != NULL) {
+					send_button(buttons, &t);
+				}
+				continue;
+			}
 			if (t.type != HAKIOS_TOUCH_MOVE) {
 				say("hakios: input: %s finger %u at %u %u\n", t.type == HAKIOS_TOUCH_DOWN ? "DOWN" : "UP  ", t.finger, t.x, t.y);
 			}
