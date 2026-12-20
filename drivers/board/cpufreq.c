@@ -769,12 +769,131 @@ hakios_cpufreq_quiesce(void)
 	llcc_quiesce();
 }
 
+/*
+ * The Cortex-A72s of the MSM8976 (Galaxy Tab S2). The firmware starts them on the 19.2 MHz crystal and their supply,
+ * PM8004 S2 (SPMI SID 5, 0x1700, FTS2.5: 80 mV + 5 mV a step), at 1.0 V; the boot loader cannot raise them, since they are
+ * powered up only when this kernel starts them. Here, once they run: the supply first, 25 mV at a time, then the cluster's
+ * own PLL, then the mux onto it with a divider that comes down in steps (clock-cpu-8976.c: a72ss_hf_pll, a72ssmux source 5).
+ * boot-arg a72=L: 19.2 MHz x L. 50 to 72 (1382.4 MHz) at 1.05 V, more at 1.165 V, the regulator's and CPR's ceiling.
+ */
+#define A72_SPMI_CORE   0x0200f000ull
+#define A72_SPMI_CHNLS  0x02400000ull
+#define A72_SPMI_OBSRVR 0x02c00000ull
+#define A72_PLL         0x0b016000ull
+#define A72_RCG         0x0b011000ull           /* + 0x50 */
+#define FTS_STEPS(uv)   (((uv) - 80000u) / 5000u)
+
+static uint32_t
+a72_rd(vm_offset_t a)
+{
+	return *(volatile uint32_t *)a;
+}
+
+static void
+a72_wr(vm_offset_t a, uint32_t v)
+{
+	*(volatile uint32_t *)a = v;
+	__builtin_arm_dsb(DSB_SY);
+}
+
+static bool
+a72_poll(vm_offset_t a, uint32_t mask, uint32_t want, unsigned us)
+{
+	for (unsigned i = 0; i < us; i++) {
+		if ((a72_rd(a) & mask) == want) {
+			return true;
+		}
+		delay(1);
+	}
+	return false;
+}
+
+static void
+a72_raise(void)
+{
+	uint32_t L = 0, uv, target, v, channel;
+	vm_offset_t core, in, out, pll, rcg;
+	static const uint8_t div[] = { 7, 5, 3, 2, 1 };        /* over 4, 3, 2, 1.5, 1 */
+
+	if (!hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) || !PE_parse_boot_argn("a72", &L, sizeof(L)) || L == 0) {
+		return;
+	}
+	if (L < 50 || L > 91) {
+		tell("a72: %u is no L of their PLL (50 to 91)\n", L);
+		return;
+	}
+	uv = L <= 72 ? 1050000 : 1165000;
+	target = FTS_STEPS(uv);
+	core = ml_io_map(A72_SPMI_CORE, 0x1000);
+	pll = ml_io_map(A72_PLL, 0x1000);
+	rcg = ml_io_map(A72_RCG, 0x1000) + 0x50;
+	for (channel = 0; channel < 512; channel++) {
+		if (((a72_rd(core + 0x800 + 4 * channel) >> 8) & 0xfff) == 0x517) {
+			break;
+		}
+	}
+	if (channel == 512) {
+		tell("a72: no SPMI channel for their supply\n");
+		return;
+	}
+	in = ml_io_map(A72_SPMI_OBSRVR + 0x8000ull * channel, 0x1000);
+	out = ml_io_map(A72_SPMI_CHNLS + 0x8000ull * channel, 0x1000);
+	a72_wr(in, 1u << 27 | 0x41 << 4);
+	if (!a72_poll(in + 0x08, 1, 1, 10000) || (a72_rd(in + 0x08) & 0xe) != 0) {
+		tell("a72: their supply cannot be read\n");
+		return;
+	}
+	v = a72_rd(in + 0x18) & 0xff;
+	if (v != FTS_STEPS(1000000)) {
+		/* (0.90 V is the rail with the cluster off; nothing is known to leave it anywhere else) */
+		tell("a72: their supply is at step %#x, not at the 1.0 V the firmware starts them with: left alone\n", v);
+		return;
+	}
+	while (v < target) {
+		v = MIN(v + 5, target);
+		a72_wr(out + 0x10, v);
+		a72_wr(out, 0x41 << 4);
+		if (!a72_poll(out + 0x08, 1, 1, 10000) || (a72_rd(out + 0x08) & 0xe) != 0) {
+			tell("a72: their supply takes no voltage\n");
+			return;
+		}
+		delay(100);
+	}
+	delay(200);
+	a72_wr(pll, 0);
+	a72_wr(pll + 0x10, (a72_rd(pll + 0x10) & ~(3u << 28 | 1u << 12 | 3u << 8)) | 1u << 20 | 1u << 8 | 1u << 3 | 1u);
+	a72_wr(pll + 0x14, 0x04e0405d);
+	a72_wr(pll + 0x4, L);
+	a72_wr(pll + 0x8, 0);
+	a72_wr(pll + 0xc, 1);
+	a72_wr(pll, 1u << 1);
+	delay(10);
+	a72_wr(pll, 1u << 2 | 1u << 1);
+	delay(100);
+	if (!a72_poll(pll + 0x1c, 1u << 16, 1u << 16, 500)) {
+		tell("a72: their PLL does not lock\n");
+		return;
+	}
+	a72_wr(pll, 1u << 2 | 1u << 1 | 1u);
+	for (unsigned i = 0; i < sizeof(div); i++) {
+		a72_wr(rcg + 4, 5u << 8 | div[i]);
+		a72_wr(rcg, a72_rd(rcg) | 1);
+		if (!a72_poll(rcg, 1, 0, 500)) {
+			tell("a72: their clock mux does not take divider %u\n", div[i]);
+			return;
+		}
+		delay(50);
+	}
+	tell("a72: %u.%u MHz at %u mV\n", L * 192 / 10, L * 192 % 10, uv / 1000);
+}
+
 void
 hakios_cpufreq_init(void)
 {
 	const ml_topology_info_t *topology = ml_get_topology_info();
 	uint32_t enabled = 0, cores[CPUFREQ_GROUPS] = { 0 }, before, here;
 
+	a72_raise();
 	hakios_cpuload_start();
 	PE_parse_boot_argn("cpufreq", &enabled, sizeof(enabled));
 	if (CONFIG_QCOM_DDR_VOTE) {
