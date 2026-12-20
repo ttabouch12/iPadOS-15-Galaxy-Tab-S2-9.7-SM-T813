@@ -207,8 +207,16 @@ __asm__ (
         ".globl other_cpu_return_stub\n"
         "other_cpu_return_stub:\n"              /* x0..x7 as for loader_return_stub */
         "  msr daifset, #0xf\n"
+        "  mrs x9, id_aa64mmfr1_el1\n"
+        "  tst x9, #0xf00000\n"
+        "  b.eq 1f\n"                       /* (an ARMv8.0 core has neither: undefined there) */
         "  .inst 0xd500409f\n"                  /* msr PAN, #0 */
+        "1:\n"
+        "  mrs x9, S3_0_C0_C7_2\n"              /* id_aa64mmfr2_el1 */
+        "  tst x9, #0xf0\n"
+        "  b.eq 1f\n"
         "  .inst 0xd500407f\n"                  /* msr UAO, #0 */
+        "1:\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
