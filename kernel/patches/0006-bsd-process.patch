@@ -1399,7 +1399,7 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
  		    "clean (0x%x) nor assertion-less (0x%x) and cannot "
  		    "therefore be idle - overriding to pri %d\n",
  		    proc_best_name(p), proc_getpid(p), p->p_memstat_dirty,
-@@ -5147,6 +5147,11 @@ memorystatus_on_ledger_footprint_exceeded(boolean_t warning, boolean_t memlimit_
+@@ -5147,6 +5147,14 @@ memorystatus_on_ledger_footprint_exceeded(boolean_t warning, boolean_t memlimit_
  #endif /* VM_PRESSURE_EVENTS */
  
  	if (memlimit_is_fatal) {
@@ -1408,6 +1408,9 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 +
 +		printf("memlimit: %s[%d] is over its memory limit: its threads:\n", proc_best_name(p), proc_getpid(p));
 +		ustacks_now(proc_best_name(p));
++		/* (a thread call walks them: its time to, before the program is ended) */
++		assert_wait_timeout((event_t)&jetsam_reason, THREAD_UNINT, 400, NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
  		/*
  		 * If this process has no high watermark or has a fatal task limit, then we have been invoked because the task
  		 * has violated either the system-wide per-task memory limit OR its own task limit.
