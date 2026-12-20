@@ -16,7 +16,6 @@
 #include <sys/mount_internal.h>
 #include <sys/namei.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/uio_internal.h>
@@ -240,13 +239,12 @@ put(const char *path, enum vtype type, uint32_t mode, uint32_t uid, uint32_t gid
 	return error;
 }
 
-extern int kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+extern char exec_inject_conf[4096];     /* kern.exec_inject (bsd/kern/kern_exec.c) */
 
 /* what gives backboardd the touch screen (userland/touch15), put there and named to the kernel's exec (kern.exec_inject) */
 static void
 touch_library(vfs_context_t ctx)
 {
-	static char inject[] = TOUCH15 " backboardd";
 	char *whole = kalloc_data(TOUCH15_SIZE, Z_WAITOK | Z_ZERO);
 	unsigned from = 0;
 	int error;
@@ -264,7 +262,7 @@ touch_library(vfs_context_t ctx)
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
-		error = kernel_sysctlbyname("kern.exec_inject", NULL, NULL, inject, sizeof(inject));
+		strlcpy(exec_inject_conf, TOUCH15 " backboardd", sizeof(exec_inject_conf));
 	}
 	kfree_data(whole, TOUCH15_SIZE);
 	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);

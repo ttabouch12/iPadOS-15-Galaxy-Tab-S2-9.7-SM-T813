@@ -1039,7 +1039,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 + * file was refused whole (EINVAL), no library went into any program, and without the backlight one
 + * SpringBoard died over and over.
 + */
-+static char exec_inject_conf[4096];
++char exec_inject_conf[4096];            /* (board/var_ram.c sets it as well) */
 +SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, exec_inject_conf, sizeof(exec_inject_conf),
 +    "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
 +
