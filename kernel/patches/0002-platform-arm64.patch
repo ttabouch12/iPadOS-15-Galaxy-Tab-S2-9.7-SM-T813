@@ -1612,7 +1612,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 +	snprintf(line, sizeof(line), "utrap: %s (pid %d) esr 0x%llx pc 0x%llx [0x%llx] lr 0x%llx [0x%llx] slide 0x%llx\n",
 +	    proc_best_name(current_proc()), proc_selfpid(), esr, at, UNSLID(at), get_saved_state_lr(state),
 +	    UNSLID(get_saved_state_lr(state)), slide);
-+	loader_log_line(line);
++	(ml_get_interrupts_enabled() ? (void)printf("%s", line) : loader_log_line(line));
 +	for (unsigned r = 0; r < 28; r++) {
 +		uint64_t value = get_saved_state_reg(state, r);
 +		size_t got = 0;
@@ -1626,13 +1626,13 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 +			}
 +			if (plain) {
 +				snprintf(line, sizeof(line), "utrap:   x%u 0x%llx \"%s\"\n", r, value, text);
-+				loader_log_line(line);
++				(ml_get_interrupts_enabled() ? (void)printf("%s", line) : loader_log_line(line));
 +			}
 +		}
 +	}
 +	for (unsigned i = 0; i < 16 && fp != 0 && (fp & 7) == 0 && copyin(fp, (char *)frame, sizeof(frame)) == 0; i++) {
 +		snprintf(line, sizeof(line), "utrap:   from 0x%llx [0x%llx]\n", frame[1], UNSLID(frame[1]));
-+		loader_log_line(line);
++		(ml_get_interrupts_enabled() ? (void)printf("%s", line) : loader_log_line(line));
 +		if (frame[0] <= fp) {
 +			break;
 +		}
