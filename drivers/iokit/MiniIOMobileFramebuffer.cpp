@@ -209,7 +209,8 @@ static TUNABLE(uint32_t, gYUV, "fb_yuv", 1);
  * the home screen's pages 63 a second against 55, Settings' list 89 against 73, Notification Center 83 against 62
  * (the display driver's fps lines, 25 November). So 0 by default now; fb_small=1 binds them to the A55s again.
  */
-static TUNABLE(uint32_t, gSmallCores, "fb_small", 0);
+/* (the Galaxy Tab S2, 21 December: home screen swipes 59 frames a second with the drawers on its A53s, 27 without: 1 by default) */
+static TUNABLE(uint32_t, gSmallCores, "fb_small", 1);
 extern "C" unsigned hakios_slow_cores(void);           /* osfmk/arm64/psci_smp.c */
 extern "C" int hakios_bind_slow_core(unsigned n);
 
