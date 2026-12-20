@@ -39,6 +39,25 @@ static int starts_with(const char *s, const char *prefix);
  */
 static int cores_left_on;
 
+/* a core's MPIDR affinity by its number, and back */
+static uint64_t
+mpidr_of(const struct platform *plat, int core)
+{
+	if (plat->cluster_cores > 0) {
+		return (uint64_t)(core / plat->cluster_cores) << 8 | (uint64_t)(core % plat->cluster_cores);
+	}
+	return (uint64_t)core << plat->core_shift;
+}
+
+static int
+core_of(const struct platform *plat, uint64_t mpidr)
+{
+	if (plat->cluster_cores > 0) {
+		return (int)(mpidr >> 8 & 0xff) * plat->cluster_cores + (int)(mpidr & 0xff);
+	}
+	return (int)(mpidr >> plat->core_shift);
+}
+
 /*
  * The payload's boot logo ("bootlogo": HakiOS OpenCore's Kernel > BootLogo, made by its OcBootLogoLib):
  * "HKLOGO2\0", u32 width, u32 height, then the pixels as the framebuffer takes them, rows from the top. The screen made
@@ -213,7 +232,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	hc_requested = 0;
 	for (const char *c = pi.cmdline; *c; c++) {
 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
-			kernel_mpidr = (uint64_t)(c[8] - '0') << PLAT->core_shift;
+			kernel_mpidr = mpidr_of(PLAT, c[8] - '0');
 		}
 		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
 		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
@@ -659,16 +678,16 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
 	 */
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
-	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);
+	int cpu_count = 1, boot_core = core_of(plat, kernel_mpidr);
 
 	if (more_cores) {
 		for (int distance = 1; distance < plat->cores; distance++) {
 			for (int side = 0; side < 2; side++) {
 				int core = side == 0 ? boot_core + distance : boot_core - distance;
-				uint64_t mpidr = (uint64_t)core << plat->core_shift;
+				uint64_t mpidr = mpidr_of(plat, core);
 				int64_t state;
 
-				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
+				if (core < 0 || core >= plat->cores || mpidr == this_mpidr || (plat->cores_kept & (1u << core))) {
 					continue;
 				}
 				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
@@ -703,7 +722,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
 		/* the kernel's Edge scheduler places threads by the cluster type: E for the slower cores, P for the rest
 		 * (XNU's ml_parse_cpu_topology reads it as a number, 'E' or 'P') */
-		if (plat->small_cores & (1u << ((cpu_mpidr[i] >> plat->core_shift) & 31))) {
+		if (plat->small_cores & (1u << (core_of(plat, cpu_mpidr[i]) & 31))) {
 			dt_prop_u32(&w, "small-core", 1);
 			dt_prop_u32(&w, "cluster-type", 'E');
 		} else {

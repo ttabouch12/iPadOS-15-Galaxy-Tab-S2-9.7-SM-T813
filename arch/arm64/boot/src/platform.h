@@ -14,6 +14,8 @@ struct platform {
 	int log_other_cpu;               /* keep notes in the log partition while a kernel starts on another core */
 	int uefi_charger;                /* the firmware has Qualcomm's charger protocols: the battery is read through them */
 	int cores;                       /* at most this many processor cores, numbered from 0 ... */
+	unsigned cores_kept;             /* a bit for each core that is not the kernel's (the t813 shim's display refresher) */
+	int cluster_cores;               /* > 0: so many cores a cluster, whose number is the second affinity field */
 	int core_shift;                  /* ... in this bit of MPIDR: the phone numbers them in the second affinity field */
 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */

@@ -90,6 +90,7 @@ SOC_SCHEMA = {
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
                  'ufs': (U64, False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
+                 'cluster_cores': (int, False), 'cores_kept': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
@@ -192,6 +193,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
                  # for a part's supply, and give a device its addresses in the SMMU
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
+                 'gpio-keys': ('pins',), 'sdhci-msm8976': ('pins',),
                  'touch-rmi4': ('pins',),        # a Synaptics RMI4 chip on the same touch_i2c wiring (board/rmi4.c)
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
@@ -218,6 +220,8 @@ FEATURE_BOOTARGS = {
     'touch-ft3658u': 'touchscreen=1',
     'touch-ft5x06': 'touchscreen=-1 looks; touchscreen=1',
     'touch-rmi4': 'touchscreen=-1 looks; touchscreen=1',
+    'gpio-keys': 'gpio_keys=1',
+    'sdhci-msm8976': 'sd=1',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
     'haptic-aw86927': 'haptic=N',
     'imu-lsm6dso': 'sensors=1 looks; sensors=2 follows the orientation',
@@ -1281,6 +1285,7 @@ def platforms_text(socs, boards):
                    f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}',
                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
+                   f'.cluster_cores = {platform.get("cluster_cores", 0)}', f'.cores_kept = {platform.get("cores_kept", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
         own = board.get('storage')
         if own:
@@ -1395,7 +1400,7 @@ def show_text(data, depth=0):
     return '\n'.join(line for line in out if line) + '\n'
 
 
-COUNTS = ('cores', 'core_shift', 'ee', 'bus', 'timeout_scale', 'domain_cores')     # numbers a person counts in
+COUNTS = ('cores', 'core_shift', 'cluster_cores', 'ee', 'bus', 'timeout_scale', 'domain_cores')     # numbers a person counts in
 
 
 def soc_number(key, value):

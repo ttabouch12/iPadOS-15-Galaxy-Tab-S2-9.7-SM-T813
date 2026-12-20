@@ -12,8 +12,11 @@
 		io-size = <0x0bc00000>;
 		gic-dist = <0x0b000000>;        // GICv2 distributor
 		gic-redist = <0x0b002000>;      // GICv2: the CPU interface (the kernel's GICv2 path reads it from this field)
-		cores = <1>;                    // the boot core only: core 3 is the shim's display refresher
+		cores = <8>;                    // 0-3: Cortex-A53, MPIDR 0x0-0x3; 4-7: Cortex-A72, 0x100-0x103
+		cluster-cores = <4>;
 		core-shift = <0>;
+		small-cores = <0x0f>;
+		cores-kept = <0x08>;            // core 3 is the shim's display refresher
 		psci = "smc";
 	};
 };
