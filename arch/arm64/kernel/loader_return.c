@@ -964,6 +964,8 @@ memory_volatile_surfaces(const char *when)
 }
 
 
+extern char *proc_name_address(void *p);
+
 /* the four programs that hold the most memory, compressed or not */
 static void
 memory_largest(void)
