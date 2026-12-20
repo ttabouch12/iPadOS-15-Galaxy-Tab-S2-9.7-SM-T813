@@ -60,6 +60,7 @@ extern void hakios_imu_quiesce(void);
 extern void hakios_goodix_quiesce(void);
 extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
+extern void hakios_rmi4_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
@@ -328,9 +329,59 @@ loader_log_line(const char *line)
 	__builtin_arm_wsr64("DAIF", daif);
 }
 
+/*
+ * Boot-arg ramlog=ADDRESS: the log is written, as it comes, into a Linux persistent RAM console (ramoops) there as
+ * well: "DBGC", the place of the next character, how many are valid, the characters. It outlives a warm reset, and a
+ * recovery system shows it as /sys/fs/pstore/console-ramoops-0: for a device with neither a serial port nor a loader
+ * that can take the log back. The header is the boot loader's to set up: it has written its own log there before.
+ */
+#define LOADER_RAMLOG_SIZE      0x40000         /* the console zone of the one device that has it (Galaxy Tab S2) */
+#define LOADER_RAMLOG_MAGIC     0x43474244
+static vm_offset_t loader_ramlog;
+
+static void
+loader_ramlog_put(char c)
+{
+	volatile uint32_t *at = (volatile uint32_t *)(loader_ramlog + 4), *valid = (volatile uint32_t *)(loader_ramlog + 8);
+	const uint32_t room = LOADER_RAMLOG_SIZE - 12;
+	uint32_t next = *at < room ? *at : 0;
+
+	*(volatile char *)(loader_ramlog + 12 + next) = c;
+	*at = next + 1 < room ? next + 1 : 0;
+	if (*valid < room) {
+		*valid = *valid + 1;
+	}
+}
+
+__startup_func
+static void
+loader_ramlog_init(void)
+{
+	uint64_t where = 0;
+	vm_offset_t zone;
+
+	if (!PE_parse_boot_argn("ramlog", &where, sizeof(where)) || where == 0) {
+		return;
+	}
+	zone = ml_io_map(where, LOADER_RAMLOG_SIZE);
+	if (zone == 0 || *(volatile uint32_t *)zone != LOADER_RAMLOG_MAGIC) {
+		printf("ramlog: no RAM console at 0x%llx\n", where);
+		return;
+	}
+	/* what was said until now first (one processor, early: nothing else is writing the log) */
+	loader_ramlog = zone;
+	for (uint32_t i = 0; i < loader_log_len; i++) {
+		loader_ramlog_put(loader_log[i]);
+	}
+}
+STARTUP(OSLOG, STARTUP_RANK_FIRST, loader_ramlog_init);
+
 static void
 loader_log_put_locked(char c)
 {
+	if (loader_ramlog != 0) {
+		loader_ramlog_put(c);
+	}
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
@@ -627,6 +678,7 @@ loader_return(void)
 	hakios_goodix_quiesce();       /* the Goodix touch controller's polling stopped, the chip powered down, if it was powered up */
 	hakios_fts_quiesce();          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
+	hakios_rmi4_quiesce();         /* ... and the Synaptics one, powered off */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	hakios_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */
