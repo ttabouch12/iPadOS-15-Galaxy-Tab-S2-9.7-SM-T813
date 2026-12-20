@@ -25,6 +25,8 @@
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
+#include <kern/task.h>
+#include <kern/ledger.h>
 #include <vm/vm_page.h>
 #include <vm/vm_compressor_xnu.h>  /* xnu-12377 split */
 
@@ -961,6 +963,39 @@ memory_volatile_surfaces(const char *when)
 	}
 }
 
+extern char *proc_name_address(struct proc *p);
+
+/* the four programs that hold the most memory, compressed or not */
+static void
+memory_largest(void)
+{
+	struct { uint64_t bytes; int pid; char name[20]; } top[4] = { };
+	task_t task;
+
+	lck_mtx_lock(&tasks_threads_lock);
+	queue_iterate(&tasks, task, task_t, tasks) {
+		struct proc *p = (struct proc *)get_bsdtask_info(task);
+		uint64_t bytes = p != NULL && task->active ? get_task_phys_footprint(task) : 0;
+		unsigned at = 4;
+
+		while (at != 0 && bytes > top[at - 1].bytes) {
+			at--;
+		}
+		if (at < 4) {
+			for (unsigned i = 3; i > at; i--) {
+				top[i] = top[i - 1];
+			}
+			top[at].bytes = bytes;
+			top[at].pid = task_pid(task);
+			strlcpy(top[at].name, proc_name_address(p), sizeof(top[at].name));
+		}
+	}
+	lck_mtx_unlock(&tasks_threads_lock);
+	printf("memory: the largest: %s[%d] %llu, %s[%d] %llu, %s[%d] %llu, %s[%d] %llu MB\n", top[0].name, top[0].pid,
+	    top[0].bytes >> 20, top[1].name, top[1].pid, top[1].bytes >> 20, top[2].name, top[2].pid, top[2].bytes >> 20,
+	    top[3].name, top[3].pid, top[3].bytes >> 20);
+}
+
 static void
 memory_report(void)
 {
@@ -968,6 +1003,7 @@ memory_report(void)
 
 	hakios_memory_line(line, sizeof(line));
 	printf("%s", line);
+	memory_largest();
 	memory_volatile_surfaces("");
 	hakios_adreno_minute();                /* (and how warm the GPU is, if it is in use) */
 }
