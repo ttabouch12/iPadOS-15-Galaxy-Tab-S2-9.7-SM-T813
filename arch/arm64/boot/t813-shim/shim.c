@@ -40,7 +40,7 @@ extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
 extern volatile uint32_t kick_frames, kick_frames_limit;
-#define AUTO_RETURN_S	600	/* an XNU run ends with the refresher core rebooting into TWRP */
+#define AUTO_RETURN_S	75	/* an XNU run ends with the refresher core rebooting into TWRP */
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
@@ -233,6 +233,9 @@ static void stop(const char *why)
 		__asm__ volatile("wfi");
 }
 
+static int auto_return_ok;
+static void reboot_to_twrp(void);
+
 void exception_report(uint64_t n, uint64_t esr, uint64_t elr, uint64_t far, uint64_t spsr)
 {
 	con_fg = 0x00ff5050;
@@ -247,6 +250,10 @@ void exception_report(uint64_t n, uint64_t esr, uint64_t elr, uint64_t far, uint
 	con_puts(" spsr ");
 	con_hex(spsr);
 	con_putc('\n');
+	if (auto_return_ok) {
+		delay_us(3000000);
+		reboot_to_twrp();
+	}
 	for (;;)
 		__asm__ volatile("wfi");
 }
@@ -365,6 +372,37 @@ static void kernel_log_dump(void)
 				ramlog_putc(w >> (8 * i) & 0xff);
 	}
 	ramlog_putc('\n');
+}
+
+/* The microSD card powered afresh: PM8950's LDO 11 (the card) and 12 (its signals), SID 1, both at 2.95 V as TWRP's
+ * kernel has LDO 11 (VSET 0x60 of range 0; nothing else hangs on either). Off first: a card TWRP switched to 1.8 V
+ * signals answers no more to 3 V ones until it has lost its power. */
+#define SD_POWER_WRITE	0	/* 1: the LDOs written over SPMI. not needed; the one build that did (12:36, 20 Dec) boot-looped, cause not proven */
+static void sd_power(void)
+{
+	static const unsigned ldo[2] = { 0x4a00, 0x4b00 };
+	uint8_t v[2][4] = { { 0 } };
+	int rc = 0;
+#if SD_POWER_WRITE
+	for (int i = 0; i < 2; i++)
+		rc |= spmi_write(1, ldo[i] + 0x46, 0);
+	delay_us(100000);
+	for (int i = 0; i < 2; i++) {
+		rc |= spmi_write(1, ldo[i] + 0x40, 0);
+		rc |= spmi_write(1, ldo[i] + 0x41, 0x60);
+		rc |= spmi_write(1, ldo[i] + 0x46, 0x80);
+	}
+	delay_us(20000);
+#endif
+	for (int i = 0; i < 2; i++) {
+		rc |= spmi_read(1, ldo[i] + 0x08, &v[i][0]);
+		spmi_read(1, ldo[i] + 0x40, &v[i][1]);
+		spmi_read(1, ldo[i] + 0x41, &v[i][2]);
+		spmi_read(1, ldo[i] + 0x46, &v[i][3]);
+	}
+	say("  SD card supplies: writes ", (uint64_t)(int64_t)rc);
+	say("    LDO 11 status, range, voltage, enable ", v[0][0] << 24 | v[0][1] << 16 | v[0][2] << 8 | v[0][3]);
+	say("    LDO 12 status, range, voltage, enable ", v[1][0] << 24 | v[1][1] << 16 | v[1][2] << 8 | v[1][3]);
 }
 
 /* on the refresher core, when its frame limit (kick_frames[1]) is reached: the run is over, back to TWRP */
@@ -1034,6 +1072,13 @@ void shim_main(uint64_t dtb, uint64_t here)
 		note("  (LK did not take the recovery magic last time: no automatic return to TWRP in this run)");
 	if (here != LINK_BASE)
 		stop("LK did not load the shim at its link address 0x20080000");
+	if (auto_return_ok) {
+		/* whatever goes wrong from here on ends in TWRP: LK finds the magic after any warm reset, and the refresher core
+		 * makes one when the time is up, XNU started or not */
+		w32(IMEM_RESTART_REASON, RECOVERY_MAGIC);
+		kick_frames_limit = AUTO_RETURN_S * 60;
+		say("  PMIC warm reset set: ", (uint64_t)(int64_t)pon_warm_reset());
+	}
 	delay_us(50000);
 	say("  refresher core 3: CPU_ON returned ", on);
 	say("  refresher frames after 50 ms: ", kick_frames);
@@ -1042,6 +1087,7 @@ void shim_main(uint64_t dtb, uint64_t here)
 	stop("touch probe build: take a photo of this screen, then reboot to TWRP (Vol Up + Home + Power)");
 #endif
 
+	sd_power();
 	uint64_t psize = (uint64_t)(payload_bin_end - payload_bin);
 	if (rd32(payload_bin) != 0x50554e58)		/* "XNUP" */
 		stop("payload: no XNUP magic");

@@ -1,0 +1,2 @@
+# the last run's log without the keyboard's drawing
+gc D:\ios-port\logs\runs\last.txt | select -Skip 30 | % { $_ -replace '\x1b','' } | % { if($_ -match '\[7m|\[0m'){ ($_ -split '8(?=[^\[;]*$)')[-1] } else { $_ } } | ? { $_ -and $_ -notmatch 'ia key zero|\[7m|\[0m' }
