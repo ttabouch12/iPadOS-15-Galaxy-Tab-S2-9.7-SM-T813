@@ -346,7 +346,7 @@ static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
  * a texture of the library's own does not show that, as a copy by the processor did not (glcopy=1).
  * Boot-arg glblit=0: the surface's memory, as before.
  */
-static int blit_targets = 1;
+static int blit_targets = 0;            /* (the Adreno 510 has no framebuffer fetch: boot-arg glblit=1) */
 /*
  * A frame that is handed to the display must have been drawn. The display's driver waits for
  * the GPU itself before it puts a surface on the panel, on a thread of its own, and says so in
@@ -754,6 +754,9 @@ surface_to_texture(struct eagl *e, struct image *image)
 	e->upload_bytes += row * (size_t)image->height;
 }
 
+/* a lock that only steps the seed: no wait, nothing pushed out of the cache (MiniIOSurface.cpp: kSurfaceLockGPUDrew) */
+#define GPU_DREW        0x102
+
 /* What has been drawn into a texture, into its IOSurface, unless it is there (frame_end() waits for it). */
 static void
 target_to_surface(struct eagl *e, struct image *image)
@@ -783,15 +786,15 @@ target_to_surface(struct eagl *e, struct image *image)
 		    image->invert ? 0 : image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
-		if (IOSurfaceLock(surface, 0, NULL) == 0) {
-			IOSurfaceUnlock(surface, 0, NULL);
+		if (IOSurfaceLock(surface, GPU_DREW, NULL) == 0) {
+			IOSurfaceUnlock(surface, GPU_DREW, NULL);
 		}
 		return;
 	}
 	if (image->shared) {
 		/* whoever looks at the surface's seed is to see that it has changed */
-		if (IOSurfaceLock(surface, 0, NULL) == 0) {
-			IOSurfaceUnlock(surface, 0, NULL);
+		if (IOSurfaceLock(surface, GPU_DREW, NULL) == 0) {
+			IOSurfaceUnlock(surface, GPU_DREW, NULL);
 		}
 		return;
 	}
@@ -4178,13 +4181,14 @@ install(void)
 			}
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
-		blit_targets = strstr(arguments, "glblit=0") == NULL;
+		blit_targets = strstr(arguments, "glblit=1") != NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {
 			wait_for_frames = 0;
 		}
 		say("hakios-gl: a frame is waited for %s\n", wait_for_frames ? "here, before it is handed to the display" :
 		    "by the display's driver, not here");
+		setenv("FD_MESA_DEBUG", "sysmem", 1);  /* (whole frames of few layers: tiles cost the Adreno 510 twice the time) */
 		for (argument = arguments; (argument = strstr(argument, "glenv=")) != NULL; argument += 6) {
 			char setting[128];
 			size_t length = strcspn(argument + 6, " ");

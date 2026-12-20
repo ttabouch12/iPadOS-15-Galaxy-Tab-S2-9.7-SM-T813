@@ -2121,7 +2121,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		b->flushed = fFlushes;
 		if (b->surface != NULL) {
 			MiniIOSurface * s = b->surface;
-			uint32_t seed = s->shared()->seed;
+			uint32_t seed = s->shared()->seed - s->gpuSeeds;
 
 			/* a snapshot of its maker's memory (MiniIOSurface.h): taken again only when the maker has written the
 			 * surface under a lock since, and then out of the cache; never merely because time has passed, which
@@ -2132,7 +2132,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 				}
 				b->seed = s->snapshotSeed;
 				b->pushed = began;
-			} else if (seed == b->seed && !b->seen && began - b->pushed < again) {
+			} else if (seed == b->seed && !b->seen && (began - b->pushed < again || (bos[i].flags & MSM_SUBMIT_BO_WRITE) != 0)) {
+				/* (the time alone is no reason for one the GPU draws into: the display reads it after a write-back) */
 				continue;
 			} else {
 				b->seed = seed;

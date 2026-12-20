@@ -104,6 +104,7 @@ enum {
 };
 
 #define kSurfaceLockReadOnly    1u
+#define kSurfaceLockGPUDrew     0x100u  /* (this port's library: the GPU has drawn it, no processor: nothing in a cache to push out) */
 #define kSurfaceLockAvoidSync   2u      /* kIOSurfaceLockAvoidSync: "don't wait for the GPU" -- without it a lock waits */
 #define SURFACE_LOCK_GPU_MS     500     /* how long a lock waits for the GPU to finish drawing into the surface (under gpuWait's second, past which a wait reports a hung core) */
 
@@ -3122,6 +3123,9 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 				}
 			}
 			sh->seed++;
+			if (options & kSurfaceLockGPUDrew) {
+				s->gpuSeeds++;
+			}
 			MiniIOSurfaceMirror15(s);
 			if (s->snapshotLock != NULL) {
 				IOLockUnlock(s->snapshotLock);
