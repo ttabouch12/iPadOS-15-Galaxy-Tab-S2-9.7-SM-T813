@@ -510,6 +510,13 @@ public:
 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
 	uint32_t        fTurnRowBytes;          /* fb_turn: the panel's own (the three above are the back buffer's) */
 	void            rowsToPanel(uint32_t y0, uint32_t y1);
+	/*
+	 * fb_turn: the surface a frame is turned from straight onto the panel, with no back buffer between: a frame of one
+	 * layer as large as the display. NULL: from the back buffer. (Through it, a frame cost 38 ms on three Cortex-A53.)
+	 */
+	const uint8_t * fDirect;
+	uint32_t        fDirectRow;
+	bool            turnsDirect(const uint8_t * swap, MiniIOSurface ** surfaces);
 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
 	MiniIOSurface * fDefaultSurface;
 	uint32_t        fSwapID;
@@ -1954,23 +1961,76 @@ IOMobileFramebuffer::rowsToPanel(uint32_t y0, uint32_t y1)
 		toPanel(fBase + (size_t) y0 * fRowBytes, fBackBuffer + (size_t) y0 * fRowBytes, (size_t) (y1 - y0) * fRowBytes);
 		return;
 	}
-	/* squares of 16: 16 rows read along, 16 pixels of a panel's row written along */
+	/*
+	 * Squares of 16 pixels: 16 rows read, a cache line of each; 16 rows of the panel written, 64 bytes each. Two pixels of two
+	 * rows at a time, as 64-bit words (no NEON: its registers are not the kernel's to use).
+	 */
+	const uint8_t * source = fDirect != NULL ? fDirect : fBackBuffer;
+	const size_t row = fDirect != NULL ? fDirectRow : fRowBytes;
+	const uint32_t width = fPanelWidth & ~1u;
+
 	for (uint32_t ty = y0; ty < y1; ty += 16) {
-		const uint32_t yEnd = ty + 16 < y1 ? ty + 16 : y1;
+		const uint32_t yEnd = ty + 16 < y1 ? ty + 16 : y1, yPairs = ty + ((yEnd - ty) & ~1u);
+		const uint8_t * band = source + (size_t) ty * row;
 
-		for (uint32_t tx = 0; tx < fPanelWidth; tx += 16) {
-			const uint32_t xEnd = tx + 16 < fPanelWidth ? tx + 16 : fPanelWidth;
+		for (uint32_t tx = 0; tx < width; tx += 16) {
+			const uint32_t xEnd = tx + 16 < width ? tx + 16 : width;
 
-			for (uint32_t x = tx; x < xEnd; x++) {
-				volatile uint32_t * to = (volatile uint32_t *) (fBase + (size_t) (fPanelWidth - 1 - x) * fTurnRowBytes);
-				const uint8_t * from = fBackBuffer + (size_t) ty * fRowBytes + (size_t) x * 4;
+			for (uint32_t y = 0; y < yEnd - ty; y++) {
+				__builtin_prefetch(band + y * row + (size_t) (tx + 32) * 4);
+			}
+			for (uint32_t x = tx; x < xEnd; x += 2) {
+				uint8_t * to = fBase + (size_t) (fPanelWidth - 1 - x) * fTurnRowBytes;
+				uint8_t * next = to - fTurnRowBytes;
+				const uint8_t * from = band + (size_t) x * 4;
+				uint32_t y = ty;
 
-				for (uint32_t y = ty; y < yEnd; y++, from += fRowBytes) {
-					to[y] = *(const uint32_t *) (const void *) from;
+				for (; y < yPairs; y += 2, from += 2 * row) {
+					const uint64_t a = *(const uint64_t *) (const void *) from;
+					const uint64_t b = *(const uint64_t *) (const void *) (from + row);
+
+					if ((y & 1) == 0) {
+						*(volatile uint64_t *) (void *) (to + (size_t) y * 4) = (uint32_t) a | b << 32;
+						*(volatile uint64_t *) (void *) (next + (size_t) y * 4) = a >> 32 | (b & 0xffffffff00000000ULL);
+					} else {
+						*(volatile uint32_t *) (void *) (to + (size_t) y * 4) = (uint32_t) a;
+						*(volatile uint32_t *) (void *) (to + (size_t) y * 4 + 4) = (uint32_t) b;
+						*(volatile uint32_t *) (void *) (next + (size_t) y * 4) = (uint32_t) (a >> 32);
+						*(volatile uint32_t *) (void *) (next + (size_t) y * 4 + 4) = (uint32_t) (b >> 32);
+					}
+				}
+				for (; y < yEnd; y++, from += row) {
+					*(volatile uint32_t *) (void *) (to + (size_t) y * 4) = *(const uint32_t *) (const void *) from;
+					*(volatile uint32_t *) (void *) (next + (size_t) y * 4) = *(const uint32_t *) (const void *) (from + 4);
 				}
 			}
 		}
 	}
+}
+
+/* A frame that is one surface, the size of the display and as it is: nothing to draw, only to turn. */
+bool
+IOMobileFramebuffer::turnsDirect(const uint8_t * swap, MiniIOSurface ** surfaces)
+{
+	const int32_t w = (int32_t) fPanelWidth, h = (int32_t) fPanelHeight;
+	MiniIOSurface * s = surfaces[0];
+	int32_t src[4], dst[4];
+
+	if (!gTurn || fDiff || !fGraphics || fOver || fWidth != fPanelWidth || fHeight != fPanelHeight || s == NULL ||
+	    swapWord(swap, SWAP_SURFACE(0)) == 0 || s->info.bytesPerElement != 4 || s->info.planeCount != 0 ||
+	    s->info.pixelFormat != FOURCC('B', 'G', 'R', 'A') || s->pixels() == NULL) {
+		return false;
+	}
+	for (unsigned layer = 1; layer < SWAP_LAYERS; layer++) {
+		if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {
+			return false;
+		}
+	}
+	memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
+	memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
+	return src[0] == 0 && src[1] == 0 && src[2] == w && src[3] == h && dst[0] == 0 && dst[1] == 0 && dst[2] == w && dst[3] == h &&
+	    (s->info.bytesPerRow & 7) == 0 && ((uintptr_t) s->pixels() & 7) == 0 &&
+	    s->holds((uint64_t) (h - 1) * s->info.bytesPerRow, (uint64_t) w * 4);
 }
 
 void
@@ -2580,6 +2640,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	unsigned flipTo = FLIP_NONE;
 	MiniIOSurface * scanned = NULL;
 	uint64_t scannedAt = 0;
+	bool turned = false;                    /* (turnsDirect(): on the panel already) */
 	if (fFlipCount != 0 && fGraphics) {
 		flipSettle();
 		if (fFlipCount != 0) {
@@ -2730,7 +2791,15 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				PE_initialize_console(NULL, kPEReleaseScreen);
 			}
 			OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
-			drawLayer(s, src, dst);
+			if (layer == 0 && turnsDirect(swap, surfaces)) {
+				fDirect = s->pixels();
+				fDirectRow = s->info.bytesPerRow;
+				copyBackBuffer();
+				fDirect = NULL;
+				turned = true;
+			} else {
+				drawLayer(s, src, dst);
+			}
 			OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 			/*
 			 * Every layer above goes over this one by its alpha (premultiplied), as the display's planes do: the window
@@ -2745,7 +2814,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	}       /* (scanned == NULL) */
 	composed = mach_absolute_time();
-	if (scanned == NULL) {
+	if (scanned == NULL && !turned) {
 		copyBackBuffer();
 	}
 	if (fComposing) {

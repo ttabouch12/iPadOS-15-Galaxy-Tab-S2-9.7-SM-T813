@@ -220,6 +220,7 @@ static void say(const char *s, uint64_t v)
 #endif
 #define A53_PLL		0x0b116000UL
 #define A53_RCG		0x0b111050UL
+static uint32_t s6_raw, s5_now;	/* a53_supply(): VDD_MX as found, S5 as set, for the log */
 static uint32_t a53_mhz10;	/* the rate set, in tenths of MHz, for the log */
 static int a53_clock(uint32_t L)
 {
@@ -1131,7 +1132,6 @@ static void touch_probe(void)
  * Gives the PLL's L for what was reached: 1401.6 MHz at 1.165 V, 1190.4 at 1.10 V, 998.4 at the boot loader's 1.05 V.
  */
 #define FTS_UV(v)	(80000 + 5000 * (uint32_t)(v))
-static uint32_t s6_raw, s5_now;
 static uint32_t a53_supply(void)
 {
 	uint8_t type = 0, range = 1, mx = 0, v = 0, back = 0;
