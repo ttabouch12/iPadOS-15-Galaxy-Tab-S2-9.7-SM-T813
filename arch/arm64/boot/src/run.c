@@ -222,6 +222,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	int torch_requested = 0;
 	/* "cam=5" there too: the phone's wide camera is Darwin's (bsd/dev/board/camera.c) */
 	int camera_requested = 0;
+	int ephemeral_requested = 0;
 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
 	gamut_p3 = 0;
 	/* a run that does not ask for writes does not get them, whatever an earlier run of this
@@ -235,6 +236,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			kernel_mpidr = mpidr_of(PLAT, c[8] - '0');
 		}
 		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
+		ephemeral_requested |= starts_with(c, "ephemeral=1") && (c == pi.cmdline || c[-1] == ' ');
 		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
 		    (c[9] == 0 || c[9] == ' ');
 		torch_requested |= starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9';
@@ -508,6 +510,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
 	dt_prop_u32(&w, "debug-enabled", 1);
+	/* ephemeral=1: hw.ephemeral_storage, "this device keeps no data volume": Darwin 21's keybagd then makes no keybag */
+	if (ephemeral_requested) {
+		dt_prop_u32(&w, "ephemeral-storage", 1);
+	}
 	/*
 	 * The iPhone's screen (identity.h, from its /product): what MobileGestalt answers "main screen scale" from,
 	 * and the size the kernel's display reports (MiniIOMobileFramebuffer), whatever the panel really is
