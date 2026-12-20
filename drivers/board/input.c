@@ -98,6 +98,7 @@ extern lck_mtx_t hakios_rsc_lock;
 void hakios_rpmh_lock(void) { lck_mtx_lock(&hakios_rsc_lock); }
 void hakios_rpmh_unlock(void) { lck_mtx_unlock(&hakios_rsc_lock); }
 static struct hakios_touch touch_queue[TOUCH_QUEUE];
+static int touch_reader;
 static uint32_t touch_head, touch_tail;        /* read from head, add at tail */
 
 /*
@@ -237,7 +238,6 @@ hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 }
 
 /* the program reading the queue (its process ID), 0: none yet; with touch_lock held */
-static int touch_reader;
 
 static bool
 touch_root(void)
