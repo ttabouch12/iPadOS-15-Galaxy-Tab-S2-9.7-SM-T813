@@ -1585,19 +1585,74 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  
  static void handle_kernel_breakpoint(arm_saved_state_t *, uint64_t);
  
-@@ -766,6 +767,8 @@ is_platform_error(uint64_t esr)
+@@ -766,6 +767,60 @@ is_platform_error(uint64_t esr)
  	       is_table_walk_error(fault_code);
  }
  
 +extern void loader_log_line(const char *line);
++extern uint64_t hakios_shared_region_slide(void);       /* osfmk/vm/vm_shared_region.c: the current task's; 0: none */
++
++/*
++ * hakios: a program that stops itself (a brk: an abort, a failed check) in a few lines: who, where, what its first
++ * registers say if they are text, and who called. Addresses in the shared cache also as they are in its file.
++ */
++static void
++hakios_user_trap(arm_saved_state_t *state, uint64_t esr)
++{
++	extern int proc_selfpid(void);
++	extern char *proc_best_name(void *p);
++	extern void *current_proc(void);
++	static uint32_t said;
++	uint64_t slide = hakios_shared_region_slide(), frame[2], fp = get_saved_state_fp(state);
++	uint64_t at = get_saved_state_pc(state);
++	char line[220], text[120];
++
++#define UNSLID(a)       ((a) >= 0x180000000ull && (a) < 0x280000000ull ? (a) - slide : 0)
++	if (os_atomic_inc(&said, relaxed) > 24) {
++		return;
++	}
++	snprintf(line, sizeof(line), "utrap: %s (pid %d) esr 0x%llx pc 0x%llx [0x%llx] lr 0x%llx [0x%llx] slide 0x%llx\n",
++	    proc_best_name(current_proc()), proc_selfpid(), esr, at, UNSLID(at), get_saved_state_lr(state),
++	    UNSLID(get_saved_state_lr(state)), slide);
++	loader_log_line(line);
++	for (unsigned r = 0; r < 28; r++) {
++		uint64_t value = get_saved_state_reg(state, r);
++		size_t got = 0;
++
++		if (value > 0x1000 && (copyinstr(value, text, sizeof(text), &got) == 0 || got == sizeof(text)) && got > 4) {
++			bool plain = true;
++
++			text[sizeof(text) - 1] = 0;
++			for (const char *c = text; *c != 0; c++) {
++				plain &= (*c >= ' ' && *c < 0x7f) || *c == '\n';
++			}
++			if (plain) {
++				snprintf(line, sizeof(line), "utrap:   x%u 0x%llx \"%s\"\n", r, value, text);
++				loader_log_line(line);
++			}
++		}
++	}
++	for (unsigned i = 0; i < 16 && fp != 0 && (fp & 7) == 0 && copyin(fp, (char *)frame, sizeof(frame)) == 0; i++) {
++		snprintf(line, sizeof(line), "utrap:   from 0x%llx [0x%llx]\n", frame[1], UNSLID(frame[1]));
++		loader_log_line(line);
++		if (frame[0] <= fp) {
++			break;
++		}
++		fp = frame[0];
++	}
++#undef UNSLID
++}
 +
  void
  sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused bool did_initiate_panic_lockdown)
  {
-@@ -804,6 +807,23 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -804,6 +859,26 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  #endif
  	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
  
++	if (is_user && class == ESR_EC_BRK_AARCH64) {
++		hakios_user_trap(state, esr);
++	}
 +	if (is_user && class != ESR_EC_SVC_64) {
 +		/* hakios: the first user-mode faults, on one line each, before they become signals */
 +		static uint32_t hk_user_faults;
@@ -1618,7 +1673,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  #if CONFIG_SPTM
  	// Lockdown should only be initiated for kernel exceptions
  	assert(!(is_user && did_initiate_panic_lockdown));
-@@ -1010,6 +1030,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -1010,6 +1085,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  			break;
  		}
  #endif /* CONFIG_XNUPOST */
@@ -1629,7 +1684,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2989,7 +3013,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2989,7 +3068,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
@@ -1641,7 +1696,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3263,23 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3318,23 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  

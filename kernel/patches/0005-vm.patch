@@ -208,3 +208,22 @@ diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
  #endif /* __has_feature(ptrauth_calls) */
  		} else {
  			// the value already has the correct low bits, so just add in the high8 if it exists
+@@ -4100,3 +4106,18 @@ vm_shared_region_root_dir(
+ 	vm_shared_region_unlock();
+ 	return vnode;
+ }
++
++/* hakios: how far the current task's shared cache lies from where its file says, for a log line (osfmk/arm64/sleh.c) */
++uint64_t hakios_shared_region_slide(void);
++uint64_t
++hakios_shared_region_slide(void)
++{
++	vm_shared_region_t region = vm_shared_region_get(current_task());
++	uint64_t slide = 0;
++
++	if (region != NULL) {
++		slide = region->sr_slide;
++		vm_shared_region_deallocate(region);
++	}
++	return slide;
++}
