@@ -155,7 +155,20 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -408,6 +409,12 @@ ipc_policy_allow_legacy_send_trap(
+@@ -122,6 +123,12 @@ ipc_policy_for_task(task_t task)
+ 		return policy | IPC_SPACE_POLICY_KERNEL;
+ 	}
+ 
++#if DEVELOPMENT || DEBUG
++	if (allow_legacy_mach_msg) {
++		/* hakios: rules newer than the user space: none of the "enhanced" ones is asked of it (iPadOS 15) */
++		return policy;
++	}
++#endif
+ 	ro_flags = task_ro_flags_get(task);
+ 	if (ro_flags & TFRO_PLATFORM) {
+ 		policy |= IPC_SPACE_POLICY_PLATFORM;
+@@ -408,6 +415,12 @@ ipc_policy_allow_legacy_send_trap(
  	mach_msg_id_t           msgid,
  	mach_msg_option64_t     opts)
  {
@@ -168,7 +181,7 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  	/* equivalent to ENHANCED_V0 */
  	if ((opts & MACH64_POLICY_ENHANCED) == 0) {
  #if __x86_64__
-@@ -2031,6 +2038,28 @@ ipc_sec_policy_configs_validate(void)
+@@ -2031,6 +2044,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  
