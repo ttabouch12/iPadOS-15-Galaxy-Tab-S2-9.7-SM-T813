@@ -40,7 +40,7 @@ extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
 extern volatile uint32_t kick_frames, kick_frames_limit;
-#define AUTO_RETURN_S	75	/* an XNU run ends with the refresher core rebooting into TWRP */
+#define AUTO_RETURN_S	600	/* an XNU run ends with the refresher core rebooting into TWRP */
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
@@ -329,10 +329,49 @@ static void reboot_to_twrp(void)
 		__asm__ volatile("wfi");
 }
 
+/* XNU's own log (loader_log, found through struct loader_live: arch/arm64/kernel/loader_return.c), for a run whose
+ * kernel did not come as far as writing the RAM console itself (boot-arg ramlog). The kernel's caches are on and this
+ * core's are off: each line is cleaned to memory before it is read. */
+#define XNU_VA_BASE	0xfffffff007004000UL
+#define XNU_PA_BASE	0x45004000UL		/* "kernel loaded at pa": the loader's choice, the same every run */
+static uint64_t cleaned64(uint64_t pa)
+{
+	__asm__ volatile("dc civac, %0; dsb sy" : : "r"(pa));
+	return *(volatile uint64_t *)pa;
+}
+static uint32_t ramlog_before;			/* characters in the RAM console when XNU was started */
+static void kernel_log_dump(void)
+{
+	uint64_t live = 0;
+	if (r32(RAMLOG_BASE + 8) > ramlog_before + 4096)
+		return;				/* the loader says less than that: the kernel wrote there itself */
+	for (uint64_t pa = XNU_PA_BASE; pa < XNU_PA_BASE + 0x1800000 && !live; pa += 8)
+		if (*(volatile uint64_t *)pa == 0x214556494c554e58UL)	/* "XNULIVE!" */
+			live = pa;
+	if (!live) {
+		note("t813 shim: no XNULIVE! record in the kernel");
+		return;
+	}
+	uint64_t log = cleaned64(live + 16) - XNU_VA_BASE + XNU_PA_BASE;
+	uint32_t len = (uint32_t)cleaned64((cleaned64(live + 24) - XNU_VA_BASE + XNU_PA_BASE) & ~7UL);
+	say("t813 shim: heartbeats of the kernel ", cleaned64(live + 8));
+	say("t813 shim: the kernel's log at ", log);
+	say("  its length (or a neighbour's word) ", len);
+	for (uint64_t at = 0, quiet = 0; at < 0x30000 && quiet < 512; at += 8) {
+		uint64_t w = cleaned64(log + at);
+		quiet = w ? 0 : quiet + 1;
+		for (int i = 0; i < 8; i++)
+			if (w >> (8 * i) & 0xff)
+				ramlog_putc(w >> (8 * i) & 0xff);
+	}
+	ramlog_putc('\n');
+}
+
 /* on the refresher core, when its frame limit (kick_frames[1]) is reached: the run is over, back to TWRP */
 void kick_return(void)
 {
 	note("t813 shim: run time is up");
+	kernel_log_dump();
 	reboot_to_twrp();
 }
 
@@ -688,7 +727,7 @@ static efi_entry_fn pe_load(const uint8_t *img, uint64_t size, uint8_t *dest)
 
 
 /* ------------------------------------------------------------------ touch probe: Synaptics RMI4 on I2C done by hand */
-#define TOUCH_PROBE	1
+#define TOUCH_PROBE	0
 #define TLMM		0x01000000UL
 #define GPIO_CFG(n)	(TLMM + (uint64_t)(n) * 0x1000)	/* [1:0] pull (3 up), [5:2] function (0 GPIO), [8:6] drive, [9] OE */
 #define GPIO_IO(n)	(TLMM + (uint64_t)(n) * 0x1000 + 4)	/* [0] in, [1] out */
@@ -1019,6 +1058,7 @@ void shim_main(uint64_t dtb, uint64_t here)
 	}
 #endif
 	note("  calling efi_main");
+	ramlog_before = r32(RAMLOG_BASE + 8);
 	efi_status s = entry(&image_handle_obj, &st);
 	say("t813 shim: efi_main returned ", s);
 	stop("the loader came back");
