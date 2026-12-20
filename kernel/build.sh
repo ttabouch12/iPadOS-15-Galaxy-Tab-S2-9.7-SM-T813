@@ -205,6 +205,7 @@ update $SL/include/kernel/os/firehose_types.defs < libdispatch/src/firehose/fire
 # The Wi-Fi driver (Linux's ath11k on kernel/lx), when kernel/lx/build.sh has made it: an object linked into
 # the kernel. Without it the kernel has no radio, and wifi=1 says so.
 WIFI_OBJECT=$XNUDEPS/build/ath11k/out/ath11k.o
+[ -f "$WIFI_OBJECT" ] || WIFI_OBJECT=$XNUDEPS/build/ath10k/out/ath10k.a     # (the Galaxy Tab S2's: kernel/lx/build10.sh)
 [ -f "$WIFI_OBJECT" ] || WIFI_OBJECT=
 # (make does not know the kernel depends on it: an ath11k.o newer than the linked kernel would not be in it, the old
 # driver linked again from the link's leftovers. Those go, and the kernel is linked anew with it.)

@@ -774,8 +774,29 @@ ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
 		radio->sent_lost++;
 		return (false);
 	}
+#ifdef LX_ATH10K
+	/* (ath10k takes 802.11 frames: a QoS data frame to the access point, the Ethernet header's 14 bytes made 26 + 8) */
+	{
+		static const uint8_t snap[6] = { 0xaa, 0xaa, 0x03, 0, 0, 0 };
+		bool qos = radio->sta->wme;
+		unsigned header = qos ? 26 : 24;
+		uint8_t *f = skb_push(skb, header + 8 - 14);
+
+		bzero(f, header);
+		f[0] = qos ? 0x88 : 0x08;
+		f[1] = 0x01 | (radio->pairwise_key != NULL ? 0x40 : 0);
+		memcpy(f + 4, radio->target.address, ETH_ALEN);
+		memcpy(f + 10, frame + 6, ETH_ALEN);
+		memcpy(f + 16, frame, ETH_ALEN);
+		memcpy(f + header, snap, 6);
+		memcpy(f + header + 6, frame + 12, length - 12);
+		skb->priority = 0;
+		skb->protocol = htons(frame[12] << 8 | frame[13]);
+	}
+#else
 	memcpy(bytes, frame, length);
 	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
+#endif
 	IEEE80211_SKB_CB(skb)->control.hw_key = radio->pairwise_key;
 	radio->sent++;
 	radio->sent_at = lx_os_nanoseconds();

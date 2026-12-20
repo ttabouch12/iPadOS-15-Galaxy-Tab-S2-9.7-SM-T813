@@ -28,6 +28,10 @@
 
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
+extern int hakios_lx_start(void);               /* board/lx.c */
+void hakios_sdio_init(void);
+int hakios_sdio_start(void);
+
 static vm_offset_t gcc;
 
 static inline __attribute__((unused)) uint32_t r32(vm_offset_t a) { return *(volatile uint32_t *)a; }
@@ -76,6 +80,26 @@ pin(vm_offset_t tlmm, unsigned n, uint32_t configuration, int level)
 		w32(tlmm + n * 0x1000 + 4, level ? 2 : 0);
 	}
 	w32(tlmm + n * 0x1000, configuration);
+}
+
+static void
+wifi_thread(void *after, __unused wait_result_t w)
+{
+	delay_for_interval((uint32_t)(uintptr_t)after, NSEC_PER_SEC);
+	say("sdio: the Wi-Fi driver's start returns %d\n", hakios_lx_start());
+}
+
+/* boot-arg wifi_sdio=N: the Wi-Fi driver (Linux's ath10k, kernel/lx/build10.sh) started N seconds after the kernel */
+void
+hakios_sdio_init(void)
+{
+	uint32_t after = 0;
+	thread_t thread;
+
+	if (PE_parse_boot_argn("wifi_sdio", &after, sizeof(after)) && after != 0 &&
+	    kernel_thread_start(wifi_thread, (void *)(uintptr_t)after, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
 }
 
 /* CMD52: one byte of function F's registers. With sdio_lock held. */

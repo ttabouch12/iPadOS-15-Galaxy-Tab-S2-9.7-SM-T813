@@ -24,6 +24,13 @@ static struct mmc_card card = { .host = &host };
 static struct sdio_func function = {
 	.card = &card, .num = 1, .vendor = SDIO_VENDOR_ID_ATHEROS, .device = SDIO_DEVICE_ID_ATHEROS_AR6005, .max_blksize = 2048, .cur_blksize = 512,
 };
+struct sdio_func *lx_sdio_function(void);
+struct sdio_func *
+lx_sdio_function(void)
+{
+	return (&function);
+}
+
 static struct sdio_driver *driver;
 static sdio_irq_handler_t *volatile handler;
 static volatile bool watching;

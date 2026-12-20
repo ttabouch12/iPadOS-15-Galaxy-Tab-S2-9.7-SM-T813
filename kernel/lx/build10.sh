@@ -17,7 +17,7 @@ ln -sfn ../ath11k/gen gen
 
 # --- compile: the driver's files that are built so far, and ours
 DRIVER="sdio mac debug core htc htt htt_rx htt_tx txrx wmi wmi-tlv bmi hw p2p swap"
-OURS="lx_base lx_80211 lx_wpa lx_sdio"
+OURS="lx_base lx_80211 lx_wpa lx_sdio lx10_bus"
 export IPHONEOS_DEPLOYMENT_TARGET=16.5
 CC="clang -target arm64-apple-darwin"
 LD=$XNUDEPS/host/bin/ld64

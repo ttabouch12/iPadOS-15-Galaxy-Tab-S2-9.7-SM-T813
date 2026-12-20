@@ -25,6 +25,8 @@
 #include "kconfig.h"                    /* (the configuration: CONFIG_NAME 1 or 0, tools/gen_headers.py) */
 #include "log.h"
 
+extern void hakios_sdio_init(void);             /* board/sdio.c */
+
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
@@ -145,6 +147,7 @@ hakios_drivers_init(void)
 	if (CONFIG_WIFI_WCN6750) {
 		hakios_wifi_init();  /* boot-arg wifi=1 */
 	}
+	hakios_sdio_init();            /* boot-arg wifi_sdio=N: the Galaxy Tab S2's Wi-Fi, on SDIO */
 	if (CONFIG_AUDIO_DSP) {
 		hakios_adsp_init();  /* boot-arg adsp=1: the audio DSP; sound, the microphones and the battery's details follow it */
 	}

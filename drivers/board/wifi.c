@@ -3780,6 +3780,11 @@ hakios_wifi_driver_file(const char *name, uint64_t *size)
 {
 	const char *const files[][2] = { { "board.bin", hakios_board()->wifi.board_data }, { "regdb.bin", hakios_board()->wifi.regdb } };
 	const char *last = strrchr(name, '/');
+	extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
+
+	if (strncmp(name, "ath10k/", 7) == 0) {
+		return hakios_image_file("fw", last == NULL ? name : last + 1, size, NULL);     /* (the Galaxy Tab S2's: board/sdio.c) */
+	}
 
 	last = last == NULL ? name : last + 1;
 	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
