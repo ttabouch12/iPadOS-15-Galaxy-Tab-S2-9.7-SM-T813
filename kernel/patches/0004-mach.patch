@@ -411,7 +411,7 @@ diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
 +		    base->msgb_dsc_array[0].kdesc_header.type != MACH_MSG_OOL_PORTS_DESCRIPTOR) {
 +			return false;
 +		}
-+		dsc = &base->msgb_dsc_array[0].;
++		dsc = &base->msgb_dsc_array[0].kdesc_port_array;
 +		task = convert_port_to_task(hdr->msgh_remote_port);
 +		if (dsc->count > TASK_PORT_REGISTER_MAX || (dsc->count != 0 && dsc->disposition != MACH_MSG_TYPE_PORT_SEND)) {
 +			kr = KERN_INVALID_ARGUMENT;
@@ -459,7 +459,7 @@ diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
 +			hdr->msgh_size = size;
 +			base = mach_msg_header_to_kbase(hdr);
 +			base->msgb_dsc_count = 1;
-+			dsc = &base->msgb_dsc_array[0].;
++			dsc = &base->msgb_dsc_array[0].kdesc_port_array;
 +			dsc->address = array;
 +			dsc->count = TASK_PORT_REGISTER_MAX;
 +			dsc->deallocate = FALSE;
