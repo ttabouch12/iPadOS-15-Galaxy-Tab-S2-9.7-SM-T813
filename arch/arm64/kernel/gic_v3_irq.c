@@ -1,3 +1,4 @@
+#if !defined(HAKIOS_GIC_V2) /* hakios-t813: GICv2 boards build gic_v2_irq.c instead */
 /*
  * Minimal GICv3 support for generic (non-Apple) ARMv8 boards.
  *
@@ -643,3 +644,4 @@ gic_v3_irq_cpu_init(void)
 }
 
 #endif /* GENERIC_GIC_V3_IRQ */
+#endif /* !HAKIOS_GIC_V2 */
