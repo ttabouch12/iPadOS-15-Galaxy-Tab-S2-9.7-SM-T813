@@ -207,6 +207,8 @@ update $SL/include/kernel/os/firehose_types.defs < libdispatch/src/firehose/fire
 WIFI_OBJECT=$XNUDEPS/build/ath11k/out/ath11k.o
 [ -f "$WIFI_OBJECT" ] || WIFI_OBJECT=$XNUDEPS/build/ath10k/out/ath10k.a     # (the Galaxy Tab S2's: kernel/lx/build10.sh)
 [ -f "$WIFI_OBJECT" ] || WIFI_OBJECT=
+# (an archive would not be opened for lx_start(), which the kernel has a weak one of: its objects one by one)
+case $WIFI_OBJECT in *.a) WIFI_OBJECTS=$(echo "$(dirname "$WIFI_OBJECT")"/o/*.o) ;; *) WIFI_OBJECTS=$WIFI_OBJECT ;; esac
 # (make does not know the kernel depends on it: an ath11k.o newer than the linked kernel would not be in it, the old
 # driver linked again from the link's leftovers. Those go, and the kernel is linked anew with it.)
 OBJECT=mach.$(printf '%s' "$KERNEL_CONFIG" | tr '[:upper:]' '[:lower:]').$(printf '%s' "$MACHINE_CONFIG" | tr '[:upper:]' '[:lower:]') # (mach.development.bcm2837)
@@ -221,7 +223,7 @@ KERNEL_BUILD_DATE=${KERNEL_BUILD_DATE:-$(LC_ALL=C date -u)}
 export KERNEL_BUILD_DATE
 xnumake() {
 	HOST_CC="clang -include $XNUDEPS/hostinc/hostcompat.h -I$XNUDEPS/hostinc -Wno-unused-command-line-argument -Wno-error=implicit-function-declaration"
-	(cd "$XNU_SRC" && XNU_KERNEL_BUILD=1 make DEFAULT_TARGET=build HAKIOS_OBJECTS="$WIFI_OBJECT" SDKROOT=iphoneos ARCH_CONFIGS="$ARCH_CONFIG" MACHINE_CONFIGS="$MACHINE_CONFIG" \
+	(cd "$XNU_SRC" && XNU_KERNEL_BUILD=1 make DEFAULT_TARGET=build HAKIOS_OBJECTS="$WIFI_OBJECTS" SDKROOT=iphoneos ARCH_CONFIGS="$ARCH_CONFIG" MACHINE_CONFIGS="$MACHINE_CONFIG" \
 		KERNEL_CONFIGS="$KERNEL_CONFIG" ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=$XNU_ARCH RC_DARWIN_KERNEL_VERSION=${UPSTREAM_TAG#xnu-} \
 		BUILD_WERROR="$BUILD_WERROR" BUILD_LTO="$BUILD_LTO" DO_CTFMERGE=0 BUILD_DSYM=0 PLUTIL=plutil \
 		HOST_CC="$HOST_CC" \

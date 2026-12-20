@@ -75,7 +75,13 @@ device_printf(device_t device, const char *format, ...)
 	va_list list;
 
 	va_start(list, format);
-	vsnprintf(line, sizeof(line), format, list);
+	if (strstr(format, "%pV") != NULL) {            /* (Linux's: a format and its arguments inside this one) */
+		struct va_format *inside = va_arg(list, struct va_format *);
+
+		vsnprintf(line, sizeof(line), inside->fmt, *inside->va);
+	} else {
+		vsnprintf(line, sizeof(line), format, list);
+	}
 	va_end(list);
 	lx_tell("ath10k: %s%s", line, line[0] != 0 && line[strlen(line) - 1] == '\n' ? "" : "\n");
 	return (0);
