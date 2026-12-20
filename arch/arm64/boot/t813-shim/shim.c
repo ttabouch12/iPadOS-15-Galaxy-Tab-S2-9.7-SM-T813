@@ -43,7 +43,7 @@ extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
 extern volatile uint32_t kick_frames, kick_frames_limit;
-#define AUTO_RETURN_S	1800	/* an XNU run ends with the refresher core rebooting into TWRP */
+#define AUTO_RETURN_S	600	/* an XNU run ends with the refresher core rebooting into TWRP */
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
@@ -208,6 +208,54 @@ static void say(const char *s, uint64_t v)
 	con_hex(v);
 	con_putc('\n');
 	con_fg = fg;
+}
+
+/*
+ * MSM8976 A53 cluster (c0) on its own PLL (clock-cpu-8976.c a53ss_sr_pll + clock-pll.c sr_pll_clk_enable): the boot
+ * loader leaves the PLL off and the cores on the RCG's other source. Rate = 19.2 MHz x L (early output, mux source 5).
+ * Above 902.4 MHz the PLL keeps vco mode 0 and CONFIG_CTL 0x00341600. Boot-arg-free: A53_L 0 leaves the clock alone.
+ */
+#ifndef A53_L
+#define A53_L		52	/* 998.4 MHz; the supply (PM8950 S5) is 1.05 V at boot */
+#endif
+#define A53_PLL		0x0b116000UL
+#define A53_RCG		0x0b111050UL
+static uint32_t a53_mhz10;	/* the rate set, in tenths of MHz, for the log */
+static int a53_clock(uint32_t L)
+{
+	uint32_t v;
+	int n;
+
+	if (L == 0)
+		return 0;
+	w32(A53_PLL + 0x0, 0);					/* MODE: off, in reset */
+	v = r32(A53_PLL + 0x10);				/* USER_CTL */
+	v &= ~((3u << 20) | (7u << 12) | (3u << 8));		/* vco, pre div, post div */
+	v |= (1u << 8) | (1u << 3) | (1u << 0);			/* post div field 1, early and main outputs */
+	w32(A53_PLL + 0x10, v);
+	w32(A53_PLL + 0x14, 0x00341600);			/* CONFIG_CTL */
+	w32(A53_PLL + 0x4, L);					/* L */
+	w32(A53_PLL + 0x8, 0);					/* M */
+	w32(A53_PLL + 0xc, 1);					/* N */
+	__asm__ volatile("dsb sy");
+	w32(A53_PLL + 0x0, (1u << 2) | (1u << 1));		/* RESET_N | BYPASSNL */
+	__asm__ volatile("dsb sy");
+	delay_us(100);
+	for (n = 0; n < 200 && !(r32(A53_PLL + 0x1c) & (1u << 16)); n++)
+		delay_us(1);
+	if (!(r32(A53_PLL + 0x1c) & (1u << 16)))
+		return -1;					/* not locked: the cores stay where they are */
+	w32(A53_PLL + 0x0, (1u << 2) | (1u << 1) | (1u << 0));	/* | OUTCTRL */
+	__asm__ volatile("dsb sy");
+	w32(A53_RCG + 0x4, (5u << 8) | 1);			/* CFG: source 5 (the PLL), divider 1 */
+	__asm__ volatile("dsb sy");
+	w32(A53_RCG, r32(A53_RCG) | 1);				/* CMD: update */
+	for (n = 0; n < 500 && (r32(A53_RCG) & 1); n++)
+		delay_us(1);
+	if (r32(A53_RCG) & 1)
+		return -2;
+	a53_mhz10 = L * 192;
+	return 1;
 }
 
 static void note(const char *s)
@@ -412,6 +460,26 @@ static void sd_power(void)
 void kick_return(void)
 {
 	note("t813 shim: run time is up");
+	{	/* the two cluster supplies as one value each (sid << 16 | range << 8 | vset), so no other line can split them */
+		uint8_t r = 0, v = 0;
+		for (unsigned sid = 0; sid <= 1; sid++) if (spmi_read(sid, 0x2041, &v) == 0 && spmi_read(sid, 0x2040, &r) == 0) say("t813 shim: S5 ", (sid << 16) | (r << 8) | v);
+		say("t813 shim: S6 type, range, vset at start ", s6_raw); say("t813 shim: S5 vset set ", s5_now); say("t813 shim: A53 MHz x10 at end ", a53_mhz10);
+		if (spmi_read(5, 0x1741, &v) == 0 && spmi_read(5, 0x1740, &r) == 0) say("t813 shim: S2 ", (5u << 16) | (r << 8) | v);
+	}
+	{	/* CPU clocks and cluster supplies, read only (the boot's own lines are gone from the ring by now) */
+		uint8_t v = 0;
+		/* (MSM8976 msm8976.dtsi qcom,cpu-clock-8976: A53 = c0: PLL 0xb116000, RCG 0xb111050 (CMD, CFG +4: src 10:8, div 4:0);
+		 * A72 = c1: PLL 0xb016000, RCG 0xb011050). One value each: mode << 16 | L, and cmd << 16 | cfg. */
+		say("t813 shim: A53 pll ", (r32(0x0b116000) << 16) | (r32(0x0b116004) & 0xffff));
+		say("t813 shim: A53 rcg ", (r32(0x0b111050) << 16) | (r32(0x0b111054) & 0xffff));
+		say("t813 shim: A72 pll ", (r32(0x0b016000) << 16) | (r32(0x0b016004) & 0xffff));
+		say("t813 shim: A72 rcg ", (r32(0x0b011050) << 16) | (r32(0x0b011054) & 0xffff));
+		for (unsigned sid = 0; sid <= 1; sid++) { if (spmi_read(sid, 0x2040, &v) == 0) say("t813 shim: pm8950 s5 range ", v); if (spmi_read(sid, 0x2041, &v) == 0) { say("t813 shim: pm8950 s5 vset ", v); say("t813 shim: pm8950 sid ", sid); } if (spmi_read(sid, 0x2005, &v) == 0) say("t813 shim: pm8950 s5 subtype ", v); }
+		for (unsigned sid = 4; sid <= 5; sid++) {
+			if (spmi_read(sid, 0x1740, &v) == 0) say("t813 shim: pm8004 s2 range (sid in next) ", v); if (spmi_read(sid, 0x1705, &v) == 0) say("t813 shim: pm8004 s2 subtype ", v);
+			if (spmi_read(sid, 0x1741, &v) == 0) { say("t813 shim: pm8004 s2 vset ", v); say("t813 shim: pm8004 sid ", sid); }
+		}
+	}
 	kernel_log_dump();
 	reboot_to_twrp();
 }
@@ -1056,12 +1124,60 @@ static void touch_probe(void)
 	con_puts("touch probe done\n");
 	con_fg = 0x00ffffff;
 }
+/*
+ * The A53s' supply, PM8950 S5 (SID 1, 0x2000), raised before their clock: FTS2.5 range 0, 80 mV + 5 mV a step, 25 mV at a
+ * time. Never above 1.165 V (msm8976-regulator.dtsi: the regulator's maximum and the CPR's ceiling), and never above
+ * the memory rail VDD_MX (S6, 0x2300, the RPM's: only read), which the cores' SRAM needs at their voltage or over it.
+ * Gives the PLL's L for what was reached: 1401.6 MHz at 1.165 V, 1190.4 at 1.10 V, 998.4 at the boot loader's 1.05 V.
+ */
+#define FTS_UV(v)	(80000 + 5000 * (uint32_t)(v))
+static uint32_t s6_raw, s5_now;
+static uint32_t a53_supply(void)
+{
+	uint8_t type = 0, range = 1, mx = 0, v = 0, back = 0;
+	uint32_t target = (1165000 - 80000) / 5000;
+
+	if (spmi_read(1, 0x2305, &type) || spmi_read(1, 0x2340, &range) || spmi_read(1, 0x2341, &mx))
+		return 52;
+	s6_raw = (uint32_t)type << 16 | (uint32_t)range << 8 | mx;
+	if (type != 9 || range != 0)
+		return 52;				/* another kind of regulator: its voltage is not known, nothing raised */
+	if (mx < target)
+		target = mx;
+	if (spmi_read(1, 0x2005, &type) || type != 9 || spmi_read(1, 0x2040, &range) || range != 0 || spmi_read(1, 0x2041, &v))
+		return 52;
+	while (v < target) {
+		v = target - v > 5 ? v + 5 : target;
+		if (spmi_write(1, 0x2041, v))
+			break;
+		delay_us(100);
+	}
+	if (spmi_read(1, 0x2041, &back))
+		return 52;
+	s5_now = back;
+	delay_us(200);
+	return FTS_UV(back) >= 1160000 ? 73 : FTS_UV(back) >= 1100000 ? 62 : 52;
+}
 /* ------------------------------------------------------------------ main */
 void shim_main(uint64_t dtb, uint64_t here)
 {
 	uint32_t reason = r32(IMEM_RESTART_REASON);
 	ramlog_init();
+	{
+		uint32_t cfg0 = r32(A53_RCG + 0x4);
+		int r = a53_clock(A53_L ? a53_supply() : 0);
+
+		say("t813 shim: A53 rcg cfg before ", cfg0);
+		say("t813 shim: A53 clock result ", (uint32_t)r);
+		say("t813 shim: A53 MHz x10 ", a53_mhz10);
+	}
 	display_init();
+	/* CPU clocks as the boot loader left them (read only): MSM8976 C0 (A53) and C1 (A72) PLLs, their muxes;
+	 * MHz = L x 19.2 when the mux (bits 10:8) selects source 3 (the PLL's main output) */
+	say("t813 shim: c0 pll mode ", r32(0x0b014000)); say("t813 shim: c0 pll L ", r32(0x0b014004));
+	say("t813 shim: c0 pll status ", r32(0x0b01401c)); say("t813 shim: c0 mux ", r32(0x0b011050));
+	say("t813 shim: c1 pll mode ", r32(0x0b016000)); say("t813 shim: c1 pll L ", r32(0x0b016004));
+	say("t813 shim: c1 pll status ", r32(0x0b01601c)); say("t813 shim: c1 mux ", r32(0x0b111050));
 	uint64_t on = smc(0xc4000003, KICK_MPIDR, (uint64_t)kick_entry, 0);	/* PSCI CPU_ON: the refresher */
 	con_row = 0;
 	note("t813 shim: Samsung LK -> HakiOS loader -> XNU (Galaxy Tab S2 SM-T813, MSM8976)");
