@@ -111,6 +111,11 @@ a5_start(void)
 			return;
 		}
 	}
+	/*
+	 * (the firmware does not give this kernel the contexts' 64-bit form, CBA2R: the long descriptors of 32-bit ARM, EAE, then.
+	 * They are the same tables, entered at level 1 for 4 GB of addresses, all this driver gives out)
+	 */
+	space_tcr = 1u << 31 | 1u << 23;
 	if (!space_on(&core_space, 0, 0)) {
 		return;
 	}
