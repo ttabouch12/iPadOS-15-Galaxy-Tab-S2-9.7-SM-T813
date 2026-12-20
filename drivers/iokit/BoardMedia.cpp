@@ -56,6 +56,13 @@ hakios_media_publish(const char *bsd_name, uint64_t bytes, uint32_t block_size, 
 	made->setProperty("Open", true);
 	made->setProperty("Content", "GUID_partition_scheme");
 	made->setProperty("Content Hint", "");
+	/* the first disk published is the one the system booted from: storage tools wait for it by this property, which
+	 * Apple's own storage driver sets (_partition_wait_for_device("EmbeddedDeviceTypeRoot"), 2026-12-20) */
+	static bool root_given;
+	if (!root_given) {
+		root_given = true;
+		made->setProperty("EmbeddedDeviceTypeRoot", true);
+	}
 	if (!made->attach(platform)) {
 		made->release();
 		return ENXIO;
