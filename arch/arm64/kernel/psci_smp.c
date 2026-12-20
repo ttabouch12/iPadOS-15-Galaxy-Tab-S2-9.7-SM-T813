@@ -406,11 +406,6 @@ psci_smp_stop_others(void)
 		 * off while it holds a lock the boot processor is waiting for would take the return
 		 * with it.
 		 */
-		static volatile unsigned said;
-
-		if (said++ >= 3) {
-			psci_smp_cpu_off();             /* (its own panic's panic: the log is kept for the first) */
-		}
 		psci_smp_note(" ends the system: the return to the boot loader is the boot processor's to make\n", me);
 		os_atomic_store(&psci_smp_boot_wanted, true, release);
 		__builtin_arm_dsb(DSB_SY);
