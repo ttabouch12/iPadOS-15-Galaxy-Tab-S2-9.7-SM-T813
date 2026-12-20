@@ -2482,6 +2482,7 @@ static struct gpu_block core_ring, core_sqe, core_scratch, core_target;
 static bool core_space_is_on, core_runs, zap_is_loaded;
 #define RING_WORDS              (CORE_RING_SIZE / 4)
 static uint32_t ring_at;                /* where the next word goes: the ring goes round */
+static bool a5;                         /* an Adreno of the fifth generation: adreno5.h */
 static uint32_t ring_sent;              /* up to where the core has been told to read */
 
 static uint32_t
@@ -2523,7 +2524,7 @@ ring_send(void)
 		to_memory(core_ring.memory, 4 * ring_at);
 	}
 	ring_sent = ring_at;
-	wr(gpu.base + CP_RB_WPTR, ring_at);
+	wr(gpu.base + (a5 ? GPU_WORD(0x0807) : CP_RB_WPTR), ring_at);
 }
 
 /* Let the 3D core have what is in the ring, and wait until it has taken all of it and rests. */
@@ -3475,6 +3476,10 @@ hakios_gpu_stop(void)
 		core_stuck = !hakios_gpu_done(gpu_fence);
 		printf("adreno: the run is about to end: the GPU is given back (%s after %u us)\n",
 		    core_stuck ? "STILL AT WORK" : "it had finished what it was given", 100 * waited);
+		if (a5) {
+			wr(gpu.base + GPU_WORD(0x0832), 0x50000000);    /* CP_PFP_ME_CNTL: halted */
+			return;
+		}
 		gpu_block_stop();
 	}
 }
@@ -3519,6 +3524,8 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
 	if (gpu_profile == NULL) { return false; }
 	switch (which) {
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
+		*value = a5 ? 510 : 0;
+		return true;
 	case 0x06:                              /* GMEM_BASE */
 	case 0x08:                              /* PP_PGTABLE */
 	case 0x09:                              /* FAULTS */
@@ -3791,7 +3798,7 @@ static void
 ring_time(uint32_t fence, uint32_t end)
 {
 	ring_command(CP_REG_TO_MEM, 3);
-	ring(CP_ALWAYS_ON_COUNTER | 2u << 18 | 1u << 30);       /* two words, a 64-bit register */
+	ring((a5 ? 0x04d2 : CP_ALWAYS_ON_COUNTER) | 2u << 18 | 1u << 30);       /* two words, a 64-bit register */
 	ring(CORE_SCRATCH_ADDRESS + GPU_TIMES_AT + 16 * (fence % GPU_TIMES) + 8 * end);
 	ring(0);
 }
@@ -3866,6 +3873,9 @@ gx_on(const char *when)
 {
 	uint32_t status;
 
+	if (a5) {
+		return true;            /* (no GMU: its power is the boot loader's doing, and stays) */
+	}
 	if (gpu_gx_lost) {
 		return false;
 	}
@@ -3895,6 +3905,8 @@ gx_on(const char *when)
 	return false;
 }
 
+#include "adreno5.h"
+
 /*
  * Command buffers for the 3D core to run, in order: each an address and a count of words. As
  * Linux's a6xx_submit puts them in the ring. Returns the submission's number; 0: the ring is
@@ -3917,6 +3929,9 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	 */
 	if (!gpu_kept || !gx_on("a submission")) {
 		return 0;
+	}
+	if (a5) {
+		return a5_submit(addresses, words, count);
 	}
 
 	for (int i = 0; i < 20000; i++) {
@@ -3978,6 +3993,10 @@ hakios_gpu_report(const char *why)
 
 	if (!gpu_kept) {
 		printf("adreno: gpu: %s: the GPU has been given back: nothing of it is read\n", why);
+		return;
+	}
+	if (a5) {
+		a5_report(why);
 		return;
 	}
 	if (!gx_on(why)) {
@@ -4056,7 +4075,7 @@ hakios_gpu_recover(void)
 {
 	uint32_t fence_status;
 
-	if (!gpu_kept || !gpu_recover || gpu_gx_lost) {
+	if (!gpu_kept || !gpu_recover || gpu_gx_lost || a5) {
 		return false;
 	}
 	if (gpu_recoveries >= GPU_RECOVERIES) {
@@ -4581,6 +4600,10 @@ hakios_adreno_init(void)
 	uint32_t only = 0, done = 0, failed = 0, keep = 0;
 	bool by_itself = false;
 
+	if (hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+		a5_start();
+		return;
+	}
 	if (!hakios_board_has(HAKIOS_HAS_GPU_A660)) {
 		return;                 /* no Adreno on this board: nothing to say */
 	}
