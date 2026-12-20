@@ -65,6 +65,8 @@ enum {
 	                                         * board lists one of the two */
 	HAKIOS_HAS_TOUCH_FT5X06    = 1u << 21,  /* a FocalTech controller of the FT5x06 register family (FT5x06, FT5x46,
 	                                         * FT6x36 ...) on I2C, wired as touch-i2c { } says (board/ft5x06.c) */
+	HAKIOS_HAS_TOUCH_RMI4      = 1u << 23,  /* a Synaptics RMI4 controller (F12 reports) on I2C, wired as touch-i2c { }
+	                                         * says (board/rmi4.c); the Galaxy Tab S2's S5807 */
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
@@ -282,10 +284,12 @@ struct hakios_board {
 	 */
 	struct {
 		uint8_t sda, scl;               /* its I2C bus's two lines */
-		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset */
+		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset (255: no reset pin) */
 		uint8_t address;                /* its 7-bit I2C address (the family's is 0x38) */
 		uint8_t contacts;               /* how many fingers the chip reports at most: 1 to 10 */
 		int16_t analog_enable;          /* a pin that switches the chip's analog supply on (high), -1: none */
+		int16_t io_enable;              /* a pin that switches the chip's I/O supply on (high), after the analog one;
+		                                 * -1: none. Without it an RMI4 chip's pins hold SDA, SCL and its interrupt low */
 		const char *io_supply, *analog_supply;  /* regulators by their names in RPMh's command database; NULL: not
 		                                 * this driver's to switch (always on, or switched by the pin above) */
 		uint16_t analog_mv;             /* what the analog supply is asked for, in millivolts; 0 without one */
