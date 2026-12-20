@@ -379,6 +379,37 @@ input_start(void)
 	}
 }
 
+/*
+ * In SpringBoard: the idle timer dims the screen and locks a day later (the idea and the method are
+ * components/brightness/inject_backlight.c's). The power key still turns the screen off and on.
+ */
+typedef double (*timeout_fn)(void *self, void *selector, double base);
+static timeout_fn original_timeout;
+
+static double
+longer_timeout(void *self, void *selector, double base)
+{
+	double t = original_timeout(self, selector, base);
+
+	return t > 0 ? t + 24 * 60 * 60 : t;
+}
+
+static void
+idle_timer_start(void)
+{
+	void *timer = objc_getClass("SBBacklightIdleTimer");
+	void *method = timer ? class_getInstanceMethod(timer, sel_registerName("_effectiveTimeoutForBaseTimeout:")) : NULL;
+	const char *types = method ? method_getTypeEncoding(method) : "none";
+
+	if (method == NULL || types[0] != 'd') {
+		say("hakios: SpringBoard: no idle timer method (%s): the screen will sleep\n", types);
+		return;
+	}
+	original_timeout = (timeout_fn)method_getImplementation(method);
+	method_setImplementation(method, (void *)longer_timeout);
+	say("hakios: SpringBoard: the screen dims and sleeps a day later\n");
+}
+
 __attribute__((constructor))
 static void
 touch15_init(void)
@@ -388,5 +419,7 @@ touch15_init(void)
 	say("hakios: loaded into %s (pid %d)\n", name ? name : "?", getpid());
 	if (name != NULL && strcmp(name, "backboardd") == 0) {
 		input_start();
+	} else if (name != NULL && strcmp(name, "SpringBoard") == 0) {
+		idle_timer_start();
 	}
 }

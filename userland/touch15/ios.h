@@ -37,3 +37,5 @@ void *memmove(void *, const void *, size_t); void *memcpy(void *, const void *, 
 #define O_WRONLY 1
 #define O_NOCTTY 0x20000
 #define __unused __attribute__((unused))
+void *objc_getClass(const char *); void *class_getInstanceMethod(void *, void *); void *sel_registerName(const char *);
+const char *method_getTypeEncoding(void *); void *method_getImplementation(void *); void *method_setImplementation(void *, void *);

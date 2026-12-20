@@ -21,10 +21,12 @@ hid = [n for n in names if n.startswith('_IOHID')]
 cf = [n for n in names if n.startswith(('_CF', '_kCF', '___CF'))]
 tbd('IOKit', '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit', hid)
 tbd('CoreFoundation', '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation', cf)
-tbd('libSystem', '/usr/lib/libSystem.B.dylib', [n for n in names if n not in hid and n not in cf])
+objc = [n for n in names if n.startswith(('_objc_', '_class_', '_sel_', '_method_'))]
+tbd('libobjc', '/usr/lib/libobjc.A.dylib', objc)
+tbd('libSystem', '/usr/lib/libSystem.B.dylib', [n for n in names if n not in hid + cf + objc])
 PY
 ld64.lld-20 -arch arm64 -platform_version ios 15.0 15.0 -dylib -adhoc_codesign -install_name /private/var/hakios/touch15.dylib \
-  "$O/touch15.o" "$O/IOKit.tbd" "$O/CoreFoundation.tbd" "$O/libSystem.tbd" -o "$O/touch15.dylib"
+  "$O/touch15.o" "$O/IOKit.tbd" "$O/CoreFoundation.tbd" "$O/libobjc.tbd" "$O/libSystem.tbd" -o "$O/touch15.dylib"
 python3 - "$O/touch15.dylib" ../../drivers/board/touch15_dylib.h <<'PY'
 import sys
 b = open(sys.argv[1], 'rb').read(); out = []; at = 0
