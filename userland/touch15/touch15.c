@@ -166,9 +166,8 @@ static const struct virtual_service_callbacks service_callbacks = {
  * A HID service of ours inside the event server: built in, with one usage.
  */
 static IOHIDServiceClientRef
-make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
+make_service(const char *product, int page, int usage, bool display)
 {
-	struct service *made = calloc(1, sizeof(*made));
 	IOHIDServiceClientRef service = NULL;
 	CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
@@ -201,23 +200,32 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 	CFRelease(zero);
 	CFRelease(pairs);
 	CFRelease(pair);
-	made->properties = properties;
-	made->opened = false;
-	for (int attempt = 1; attempt <= 20; attempt++) {
-		service = IOHIDVirtualServiceClientCreateWithCallbacks(client, properties, &service_callbacks, NULL, made);
-		if (service == NULL) {
-			break;
+	/*
+	 * Until it is open, however long that takes: without it there is no touch and no button. Each attempt with a
+	 * connection and a state of its own (an attempt given up may still be opened late), and more patient than the one before.
+	 */
+	for (int attempt = 1;; attempt++) {
+		struct service *made = calloc(1, sizeof(*made));
+		IOHIDEventSystemClientRef client = IOHIDEventSystemClientCreateWithType(NULL, HID_CLIENT_SIMPLE, NULL);
+
+		if (made != NULL && client != NULL) {
+			made->properties = properties;
+			IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input", NULL));
+			service = IOHIDVirtualServiceClientCreateWithCallbacks(client, properties, &service_callbacks, NULL, made);
 		}
-		for (int tenths = 0; tenths < 20 && !made->opened; tenths++) {
+		for (int tenths = 0; service != NULL && tenths < (attempt < 5 ? attempt * 20 : 100) && !made->opened; tenths++) {
 			usleep(100000);
 		}
-		if (made->opened) {
+		if (service != NULL && made->opened) {
 			break;
 		}
-		say("hakios: input: the event server has not opened \"%s\" (attempt %d): making it again\n", product, attempt);
-		IOHIDVirtualServiceClientRemove(service);
-		CFRelease(service);
-		service = NULL;
+		say("hakios: input: the event server has not opened \"%s\" (attempt %d%s): making it again\n", product, attempt,
+		    client == NULL ? ", no client" : service == NULL ? ", no service" : "");
+		if (service != NULL) {
+			IOHIDVirtualServiceClientRemove(service);
+			service = NULL;         /* (not released, nor its client and state: calls for it may be on their way) */
+		}
+		sleep(1);
 	}
 	return service;
 }
@@ -319,37 +327,20 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 static void *
 input_thread(__unused void *arg)
 {
-	static const int types[] = { HID_CLIENT_SIMPLE };
-	IOHIDEventSystemClientRef client = NULL;
-	IOHIDServiceClientRef screen = NULL, buttons = NULL;
+	IOHIDServiceClientRef screen, buttons;
 	struct hakios_touch t;
 
 	pthread_setname_np("hakios input");
-	screen = NULL;
-	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
-		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
-		if (client == NULL) {
-			say("hakios: input: no HID client of type %d\n", types[i]);
-			continue;
-		}
-		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input", NULL));
-		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
-		if (screen == NULL) {
-			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
-		}
-	}
-	if (screen != NULL) {
-		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
-		say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
-	} else {
-		return NULL;
-	}
+	screen = make_service("HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
+	buttons = make_service("HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
 
 	for (;;) {
 		int device = open_touch_device();
 
 		if (device < 0) {
-			return NULL;
+			sleep(1);
+			continue;
 		}
 		while (read(device, &t, sizeof(t)) == (long)sizeof(t)) {
 			if (t.type == HAKIOS_BUTTON_DOWN || t.type == HAKIOS_BUTTON_UP) {
