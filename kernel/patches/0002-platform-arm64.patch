@@ -2136,7 +2136,22 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  	// Get the kernel memory parameters from the boot args
  	ldr		x22, [x20, BA_VIRT_BASE]			// Get the kernel virt base
-@@ -623,6 +811,7 @@ Lkernelcache_base_found:
+@@ -583,6 +771,14 @@ Lkernelcache_base_found:
+ 	sub		x24, x24, x18
+ 	add		x22, x22, x18
+ 	add		x23, x23, x18
++	/*
++	 * HakiOS: the bootstrap mappings stop 512 MB past the kernel header. RAM further on may hold a hole (boot-args
++	 * memhole_start/memhole_end) over carve-outs that other masters own: a cacheable block mapping of them lets the
++	 * CPU's speculation reach them, and the core hangs (Galaxy Tab S2, 2026-12-20). arm_vm_init maps the rest.
++	 */
++	mov		x6, #0x20000000
++	cmp		x24, x6
++	csel	x24, x6, x24, hi
+ 
+ 	/*
+ 	 * x0  - V=P virtual cursor
+@@ -623,6 +819,7 @@ Lkernelcache_base_found:
  	/* Ensure TTEs are visible */
  	dsb		ish
  
@@ -2144,7 +2159,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  	b		common_start
  
-@@ -743,10 +932,11 @@ common_start:
+@@ -743,10 +940,11 @@ common_start:
  1:
  	MSR_VBAR_EL1_X0
  
@@ -2158,7 +2173,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  	// Enable caches, MMU, ROP and JOP
  	MOV64   x0, SCTLR_EL1_DEFAULT
  	MSR_SCTLR_EL1_X0
-@@ -757,6 +947,7 @@ common_start:
+@@ -757,6 +955,7 @@ common_start:
  	cmp		x0, x1
  	bne		.
  #endif /* !VMAPPLE */
@@ -2166,7 +2181,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
  	/* Watchtower
-@@ -773,6 +964,40 @@ common_start:
+@@ -773,6 +972,40 @@ common_start:
  	// Clear thread pointer
  	msr		TPIDR_EL1, xzr						// Set thread register
  
@@ -2207,7 +2222,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  #if defined(APPLE_ARM64_ARCH_FAMILY)
  	mrs		x12, MDSCR_EL1
-@@ -785,6 +1010,7 @@ common_start:
+@@ -785,6 +1018,7 @@ common_start:
  	mrs x12, MIDR_EL1
  
  	APPLY_TUNABLES x12, x13, x14
@@ -2215,7 +2230,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  #if HAS_CLUSTER && !NO_CPU_OVRD
  	// Unmask external IRQs if we're restarting from non-retention WFI
-@@ -813,6 +1039,7 @@ common_start:
+@@ -813,6 +1047,7 @@ common_start:
  	mov	lr, x21
  #endif
  
