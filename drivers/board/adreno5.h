@@ -170,7 +170,6 @@ a5_start(void)
 	}
 	core_space_is_on = true;
 
-	a5_put(0x832, 0x50000000);                      /* CP_PFP_ME_CNTL: halted */
 	a5_put(0x3049, 3);                              /* VBIF_ROUND_ROBIN_QOS_ARB */
 	a5_put(0x46f, 0xffffffff);                      /* RBBM_PERFCTR_GPU_BUSY_MASKED */
 	a5_put(0x93, 1);                                /* RBBM_AHB_CNTL0: bus errors reported */
@@ -202,7 +201,6 @@ a5_start(void)
 	a5_put(0x802, CP_RB_CNTL_VALUE);
 	ring_at = ring_sent = 0;
 	a5_put(0x832, 0);
-	a5_put(0xf400, 0);                              /* RBBM_SECVID_TRUST_CNTL: not secure (no zap shader for this one) */
 
 	ring_command(CP_ME_INIT, 8);
 	ring(0x2f);
@@ -218,6 +216,15 @@ a5_start(void)
 	ring(0);
 	ring(0xc0ffee01);
 	if (!a5_run("take its first commands", 0, 0xc0ffee01)) {
+		return;
+	}
+	/* out of secure mode, now that the command processor is set up (RBBM_SECVID_TRUST_CNTL: there is no zap shader for this one) */
+	a5_put(0xf400, 0);
+	ring_command(CP_MEM_WRITE, 3);
+	ring(CORE_SCRATCH_ADDRESS + 8);
+	ring(0);
+	ring(0x5ec0de00);
+	if (!a5_run("go on out of secure mode", 8, 0x5ec0de00)) {
 		return;
 	}
 	core_runs = true;
