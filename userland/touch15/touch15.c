@@ -1,0 +1,361 @@
+/*
+ * touch15.c: the touch screen for Darwin 21's backboardd (iPadOS 15): the touch part of userland/src/inject26.c.
+ *
+ * This library gives backboardd a "virtual" HID service that turns the samples of /dev/hakios-touch
+ * into the events Apple's driver would have sent.
+ *
+ * Only public-ish IOKit HID calls are used.
+ */
+
+#include "ios.h"
+#include "../../include/board/input.h"
+
+#define PREFIX          "hakios: "
+#define PREFIX15        "hakios15: "
+_Static_assert(sizeof(PREFIX15) - sizeof(PREFIX) == 2, "two bytes are kept free for the longer prefix");
+
+static void
+say(const char *format, ...)
+{
+	char line[768];
+	va_list ap;
+	int n;
+
+	va_start(ap, format);
+	n = vsnprintf(line, sizeof(line) - 2, format, ap);
+	va_end(ap);
+	if (n > (int)sizeof(line) - 3) {
+		n = sizeof(line) - 3;
+	}
+	if (n > (int)sizeof(PREFIX) - 1 && strncmp(line, PREFIX, sizeof(PREFIX) - 1) == 0) {
+		memmove(line + sizeof(PREFIX15) - 1, line + sizeof(PREFIX) - 1, (size_t)n - (sizeof(PREFIX) - 1) + 1);
+		memcpy(line, PREFIX15, sizeof(PREFIX15) - 1);
+		n += (int)(sizeof(PREFIX15) - sizeof(PREFIX));
+		if (n > (int)sizeof(line) - 1) {
+			n = sizeof(line) - 1;
+		}
+	}
+	{
+		int console = open("/dev/console", O_WRONLY | O_NOCTTY);
+
+		write(console >= 0 ? console : 2, line, (size_t)n);
+		if (console >= 0) {
+			close(console);
+		}
+	}
+}
+
+
+/* IOKit's HID event system, the part that has no public header on Darwin */
+typedef struct __IOHIDEvent *IOHIDEventRef;
+typedef struct __IOHIDEventSystemClient *IOHIDEventSystemClientRef;
+typedef struct __IOHIDServiceClient *IOHIDServiceClientRef;
+
+/* IOHIDVirtualServiceClientCallbacksV2 */
+struct virtual_service_callbacks {
+	uint64_t version;               /* 2 */
+	void (*notification)(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type, CFDictionaryRef property);
+	Boolean (*setProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key, CFTypeRef value);
+	CFTypeRef (*copyProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key);
+	IOHIDEventRef (*copyEvent)(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type, IOHIDEventRef matching, uint32_t options);
+	int (*setOutputEvent)(void *target, void *refcon, IOHIDServiceClientRef service, IOHIDEventRef event);
+	CFTypeRef (*copyMatchingEvent)(void *target, void *refcon, IOHIDServiceClientRef service, CFDictionaryRef matching);
+};
+
+extern IOHIDEventSystemClientRef IOHIDEventSystemClientCreateWithType(CFAllocatorRef allocator, int type, CFDictionaryRef attributes);
+extern void IOHIDEventSystemClientScheduleWithDispatchQueue(IOHIDEventSystemClientRef client, dispatch_queue_t queue);
+extern IOHIDServiceClientRef IOHIDVirtualServiceClientCreateWithCallbacks(IOHIDEventSystemClientRef client, CFDictionaryRef attributes,
+    const struct virtual_service_callbacks *callbacks, void *target, void *refcon);
+extern Boolean IOHIDVirtualServiceClientRemove(IOHIDServiceClientRef service);
+extern Boolean IOHIDVirtualServiceClientDispatchEvent(IOHIDServiceClientRef service, IOHIDEventRef event);
+extern IOHIDEventRef IOHIDEventCreateDigitizerEvent(CFAllocatorRef allocator, uint64_t time, uint32_t transducer, uint32_t index,
+    uint32_t identity, uint32_t event_mask, uint32_t button_mask, double x, double y, double z, double tip_pressure,
+    double barrel_pressure, double twist, Boolean range, Boolean touch, uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateDigitizerFingerEvent(CFAllocatorRef allocator, uint64_t time, uint32_t index, uint32_t identity,
+    uint32_t event_mask, double x, double y, double z, double tip_pressure, double twist, Boolean range, Boolean touch,
+    uint32_t options);
+extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
+extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
+
+#define HID_CLIENT_SIMPLE               4       /* a client that only sends */
+#define HID_PAGE_DIGITIZER              0x0d
+#define HID_USAGE_TOUCH_SCREEN          0x04
+#define DIGITIZER_HAND                  3       /* kIOHIDDigitizerTransducerTypeHand */
+#define DIGITIZER_RANGE                 0x1     /* event mask: what has changed */
+#define DIGITIZER_TOUCH                 0x2
+#define DIGITIZER_POSITION              0x4
+#define DIGITIZER_FROM_EDGE_TIP         0x800   /* not a change: this finger came in over an edge of the screen */
+#define FIELD_IS_BUILT_IN               0x4
+#define FIELD_DIGITIZER_DISPLAY_INTEGRATED 0xb0019
+
+#define MAX_FINGERS     10
+
+/*
+ * A finger that lands this close to an edge of the screen (a fraction of the width or the height)
+ * is said to have come in over that edge.
+ */
+#define EDGE_SIDE       (16.0 / 402)
+#define EDGE_TOP        (16.0 / 874)
+#define EDGE_BOTTOM     (34.0 / 874)
+
+static struct {
+	bool touching, edge;
+	double x, y;
+} fingers[MAX_FINGERS];
+
+static CFNumberRef
+number(int value)
+{
+	return CFNumberCreate(NULL, kCFNumberIntType, &value);
+}
+
+/* A service of ours (the callbacks' refcon): what it says of itself, and whether the event server has taken it. */
+struct service {
+	CFMutableDictionaryRef properties;
+	volatile bool opened;
+};
+
+/* The properties of a service of ours; the event server asks for them one at a time. */
+static CFTypeRef
+service_copy_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key)
+{
+	static CFMutableSetRef asked;
+	CFTypeRef value = CFDictionaryGetValue(((struct service *)refcon)->properties, key);
+
+	if (asked == NULL) {
+		asked = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
+	}
+	if (value == NULL && !CFSetContainsValue(asked, key) && CFSetGetCount(asked) < 40) {
+		char name[96] = "?";
+
+		CFSetAddValue(asked, key);
+		CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8);
+		say("hakios: input: the event server asks for property \"%s\", which we do not have\n", name);
+	}
+	return value ? CFRetain(value) : NULL;
+}
+
+static Boolean
+service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key,
+    CFTypeRef value)
+{
+	/* the last thing the event server does when it opens a service; see make_service() */
+	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
+	    CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)) {
+		((struct service *)refcon)->opened = true;
+	}
+	return true;
+}
+
+static void
+service_notification(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
+    __unused uint32_t type, __unused CFDictionaryRef property)
+{
+}
+
+static const struct virtual_service_callbacks service_callbacks = {
+	.version = 2, .notification = service_notification, .setProperty = service_set_property,
+	.copyProperty = service_copy_property,
+};
+
+/*
+ * A HID service of ours inside the event server: built in, with one usage.
+ */
+static IOHIDServiceClientRef
+make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
+{
+	struct service *made = calloc(1, sizeof(*made));
+	IOHIDServiceClientRef service = NULL;
+	CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+	    &kCFTypeDictionaryValueCallBacks);
+	CFMutableDictionaryRef pair = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+	    &kCFTypeDictionaryValueCallBacks);
+	CFStringRef name = CFStringCreateWithCString(NULL, product, kCFStringEncodingUTF8);
+	CFNumberRef page_number = number(page), usage_number = number(usage), zero = number(0);
+	CFArrayRef pairs;
+
+	CFDictionarySetValue(pair, CFSTR("DeviceUsagePage"), page_number);
+	CFDictionarySetValue(pair, CFSTR("DeviceUsage"), usage_number);
+	pairs = CFArrayCreate(NULL, (const void **)&pair, 1, &kCFTypeArrayCallBacks);
+	CFDictionarySetValue(properties, CFSTR("PrimaryUsagePage"), page_number);
+	CFDictionarySetValue(properties, CFSTR("PrimaryUsage"), usage_number);
+	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
+	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
+	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
+	CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
+	CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+	CFDictionarySetValue(properties, CFSTR("Manufacturer"), CFSTR("HakiOS"));
+	CFDictionarySetValue(properties, CFSTR("Product"), name);
+	CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
+	CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
+	if (display) {
+		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
+	}
+	CFRelease(name);
+	CFRelease(page_number);
+	CFRelease(usage_number);
+	CFRelease(zero);
+	CFRelease(pairs);
+	CFRelease(pair);
+	made->properties = properties;
+	made->opened = false;
+	for (int attempt = 1; attempt <= 20; attempt++) {
+		service = IOHIDVirtualServiceClientCreateWithCallbacks(client, properties, &service_callbacks, NULL, made);
+		if (service == NULL) {
+			break;
+		}
+		for (int tenths = 0; tenths < 20 && !made->opened; tenths++) {
+			usleep(100000);
+		}
+		if (made->opened) {
+			break;
+		}
+		say("hakios: input: the event server has not opened \"%s\" (attempt %d): making it again\n", product, attempt);
+		IOHIDVirtualServiceClientRemove(service);
+		CFRelease(service);
+		service = NULL;
+	}
+	return service;
+}
+
+static pthread_mutex_t touch_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+send_touch_locked(IOHIDServiceClientRef screen, const struct hakios_touch *t)
+{
+	uint32_t change = t->type == HAKIOS_TOUCH_MOVE ? DIGITIZER_POSITION : DIGITIZER_RANGE | DIGITIZER_TOUCH;
+	IOHIDEventRef hand, finger;
+	bool any = false;
+	unsigned f = t->finger;
+
+	if (f >= MAX_FINGERS || (t->type != HAKIOS_TOUCH_DOWN && !fingers[f].touching)) {
+		return;
+	}
+	fingers[f].touching = t->type != HAKIOS_TOUCH_UP;
+	fingers[f].x = t->x / 65535.0;
+	fingers[f].y = t->y / 65535.0;
+	if (t->type == HAKIOS_TOUCH_DOWN) {
+		fingers[f].edge = fingers[f].x < EDGE_SIDE || fingers[f].x > 1 - EDGE_SIDE || fingers[f].y < EDGE_TOP ||
+		    fingers[f].y > 1 - EDGE_BOTTOM;
+	}
+	for (unsigned i = 0; i < MAX_FINGERS; i++) {
+		any |= fingers[i].touching;
+	}
+
+	hand = IOHIDEventCreateDigitizerEvent(NULL, t->time, DIGITIZER_HAND, 0, 0, change & ~DIGITIZER_RANGE, 0, fingers[f].x,
+	    fingers[f].y, 0, 0, 0, 0, any, any, 0);
+	IOHIDEventSetIntegerValue(hand, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
+	IOHIDEventSetIntegerValue(hand, FIELD_IS_BUILT_IN, 1);
+	for (unsigned i = 0; i < MAX_FINGERS; i++) {
+		if (!fingers[i].touching && i != f) {
+			continue;
+		}
+		finger = IOHIDEventCreateDigitizerFingerEvent(NULL, t->time, i + 1, i + 2,
+		    (i == f ? change : 0) | (fingers[i].edge ? DIGITIZER_FROM_EDGE_TIP : 0), fingers[i].x, fingers[i].y, 0,
+		    fingers[i].touching ? 1.0 : 0.0, 0, fingers[i].touching, fingers[i].touching, 0);
+		IOHIDEventSetIntegerValue(finger, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
+		IOHIDEventAppendEvent(hand, finger, 0);
+		CFRelease(finger);
+	}
+	IOHIDVirtualServiceClientDispatchEvent(screen, hand);
+	CFRelease(hand);
+}
+
+static void
+send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
+{
+	pthread_mutex_lock(&touch_lock);
+	send_touch_locked(screen, t);
+	pthread_mutex_unlock(&touch_lock);
+}
+
+/*
+ * /dev/hakios-touch, opened for reading.
+ */
+static int
+open_touch_device(void)
+{
+	int device;
+	bool said = false;
+
+	while ((device = open(HAKIOS_TOUCH_DEVICE, O_RDONLY)) < 0 && (errno == EBUSY || errno == EINTR)) {
+		if (errno == EBUSY && !said) {
+			say("hakios: input: %s: %s: waiting for the other reader to let it go\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+			said = true;
+		}
+		sleep(1);
+	}
+	if (device < 0) {
+		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+	} else if (said) {
+		say("hakios: input: %s: ours now\n", HAKIOS_TOUCH_DEVICE);
+	}
+	return device;
+}
+
+static void *
+input_thread(__unused void *arg)
+{
+	static const int types[] = { HID_CLIENT_SIMPLE };
+	IOHIDEventSystemClientRef client = NULL;
+	IOHIDServiceClientRef screen = NULL;
+	struct hakios_touch t;
+
+	pthread_setname_np("hakios input");
+	screen = NULL;
+	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
+		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
+		if (client == NULL) {
+			say("hakios: input: no HID client of type %d\n", types[i]);
+			continue;
+		}
+		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input", NULL));
+		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
+		if (screen == NULL) {
+			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
+		}
+	}
+	if (screen != NULL) {
+		say("hakios: input: touch screen service %p\n", (void *)screen);
+	} else {
+		return NULL;
+	}
+
+	for (;;) {
+		int device = open_touch_device();
+
+		if (device < 0) {
+			return NULL;
+		}
+		while (read(device, &t, sizeof(t)) == (long)sizeof(t)) {
+			if (t.type != HAKIOS_TOUCH_MOVE) {
+				say("hakios: input: %s finger %u at %u %u\n", t.type == HAKIOS_TOUCH_DOWN ? "DOWN" : "UP  ", t.finger, t.x, t.y);
+			}
+			send_touch(screen, &t);
+		}
+		close(device);
+		sleep(1);
+	}
+}
+
+static void
+input_start(void)
+{
+	pthread_t thread;
+
+	if (pthread_create(&thread, NULL, input_thread, NULL) == 0) {
+		pthread_detach(thread);
+	}
+}
+
+__attribute__((constructor))
+static void
+touch15_init(void)
+{
+	const char *name = getprogname();
+
+	say("hakios: loaded into %s (pid %d)\n", name ? name : "?", getpid());
+	if (name != NULL && strcmp(name, "backboardd") == 0) {
+		input_start();
+	}
+}

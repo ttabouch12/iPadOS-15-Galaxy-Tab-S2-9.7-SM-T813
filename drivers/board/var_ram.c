@@ -16,12 +16,16 @@
 #include <sys/mount_internal.h>
 #include <sys/namei.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/uio_internal.h>
 #include <sys/vnode_internal.h>
 
 #include "kernel.h"
+#include "touch15_dylib.h"
+
+#define TOUCH15 VAR "/hakios/touch15.dylib"
 
 #define VAR                     "/private/var"
 #define FILE_MOST               (4u * 1024 * 1024)
@@ -236,6 +240,30 @@ put(const char *path, enum vtype type, uint32_t mode, uint32_t uid, uint32_t gid
 	return error;
 }
 
+/* what gives backboardd the touch screen (userland/touch15), put there and named to the kernel's exec (kern.exec_inject) */
+static void
+touch_library(vfs_context_t ctx)
+{
+	static char inject[] = TOUCH15 " backboardd";
+	char *whole = kalloc_data(TOUCH15_SIZE, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	unsigned from = 0;
+	int error;
+
+	for (unsigned i = 0; i < sizeof(touch15_pieces) / sizeof(touch15_pieces[0]); i++) {
+		memcpy(whole + touch15_pieces[i].at, touch15_bytes + from, touch15_pieces[i].size);
+		from += touch15_pieces[i].size;
+	}
+	error = put(VAR "/hakios", VDIR, 0755, 0, 0, NULL, 0, ctx);
+	if (error == 0) {
+		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
+	}
+	if (error == 0) {
+		error = kernel_sysctlbyname("kern.exec_inject", NULL, NULL, inject, sizeof(inject));
+	}
+	kfree_data(whole, TOUCH15_SIZE);
+	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);
+}
+
 void hakios_var_ram_init(void);
 
 void
@@ -280,6 +308,9 @@ hakios_var_ram_init(void)
 		if (wrong && wrong != EEXIST) {
 			note("not made", made[i].path, wrong);
 		}
+	}
+	if (error == 0) {
+		touch_library(ctx);
 	}
 	printf("var_ram: " VAR " in memory: %u names of the template, %u failures\n", counted, failures);
 }
