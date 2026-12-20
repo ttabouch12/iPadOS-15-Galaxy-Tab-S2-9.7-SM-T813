@@ -1,0 +1,600 @@
+/*
+ * t813 shim: Samsung LK -> this -> HakiOS loader.efi -> XNU, on the Galaxy Tab S2 9.7 (SM-T813, MSM8976).
+ *
+ * LK boots this as the boot.img kernel (EL1, MMU and caches off, at 0x20080000). The shim:
+ *   - switches LK's splash framebuffer to 2048x1536 32 bpp BGRX and starts a spare core (MPIDR 0x3) that kicks the
+ *     dual-DSI command-mode panel every frame (the hardware autorefresh only drives one half of this panel);
+ *   - puts the XNUP payload (kernel, ramdisk, cmdline) at PAYLOAD_BASE;
+ *   - relocates loader.efi (PE32+) and calls its efi_main with the small UEFI the loader needs: GOP on the
+ *     framebuffer, a text console drawn on it, the memory map, pages and pool, a timer, the time, reset.
+ * Everything runs with the MMU off, so the shim and the loader are built with -mstrict-align.
+ */
+#include <stdint.h>
+#include <stddef.h>
+#include "efi.h"
+#include "font8x8_basic.h"
+
+#define LINK_BASE	0x20080000UL
+#define FB_BASE		0xa8000000UL	/* LK's continuous-splash buffer */
+#define FB_W		2048
+#define FB_H		1536
+#define FB_STRIDE	8192
+#define RGB0		0x01a15000UL	/* MDSS source pipes: left and right half */
+#define RGB1		0x01a17000UL
+#define CTL0		0x01a02000UL	/* CTL1 = CTL0 + 0x200 */
+#define PS_HOLD		0x004ab000UL	/* writing 0 resets the SoC (PSCI SYSTEM_RESET is not honoured here) */
+#define PAYLOAD_BASE	0xd0000000UL	/* the loader is built with the same -DPAYLOAD_BASE */
+#define LOADER_DEST	0x30000000UL	/* loader.efi is relocated here */
+#define POOL_BASE	0x31000000UL	/* pages and pool for the loader */
+#define POOL_END	0x40000000UL
+#define WIN_BASE	0x40500000UL	/* the largest System RAM range Linux reports: the only free memory in the map */
+#define WIN_END		0x84700000UL
+#define KICK_MPIDR	0x3
+
+#define EFI_UNSUPPORTED		(EFI_ERROR_BIT | 3)
+#define EFI_NOT_READY		(EFI_ERROR_BIT | 6)
+#define EFI_OUT_OF_RESOURCES	(EFI_ERROR_BIT | 9)
+#define EFI_NOT_FOUND		(EFI_ERROR_BIT | 14)
+
+extern char _start[], _image_end[];
+extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
+extern void kick_entry(void);
+extern volatile uint32_t kick_frames;
+
+/* ------------------------------------------------------------------ basics */
+void *memcpy(void *d, const void *s, size_t n)
+{
+	uint8_t *dd = d;
+	const uint8_t *ss = s;
+	if ((((uintptr_t)dd | (uintptr_t)ss) & 7) == 0) {
+		for (; n >= 8; n -= 8, dd += 8, ss += 8)
+			*(uint64_t *)dd = *(const uint64_t *)ss;
+	}
+	while (n--)
+		*dd++ = *ss++;
+	return d;
+}
+
+void *memset(void *d, int c, size_t n)
+{
+	uint8_t *dd = d;
+	if (((uintptr_t)dd & 7) == 0 && c == 0) {
+		for (; n >= 8; n -= 8, dd += 8)
+			*(uint64_t *)dd = 0;
+	}
+	while (n--)
+		*dd++ = (uint8_t)c;
+	return d;
+}
+
+void *memmove(void *d, const void *s, size_t n)
+{
+	uint8_t *dd = d;
+	const uint8_t *ss = s;
+	if (dd <= ss || dd >= ss + n)
+		return memcpy(d, s, n);
+	while (n--)
+		dd[n] = ss[n];
+	return d;
+}
+
+int memcmp(const void *a, const void *b, size_t n)
+{
+	const uint8_t *x = a, *y = b;
+	for (; n; n--, x++, y++)
+		if (*x != *y)
+			return *x - *y;
+	return 0;
+}
+
+static inline void w32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+static inline uint32_t r32(uintptr_t a) { return *(volatile uint32_t *)a; }
+static inline uint64_t ticks(void) { uint64_t t; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(t)); return t; }
+static void delay_us(uint64_t us) { uint64_t end = ticks() + us * 192 / 10; while (ticks() < end) { } }
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t rd64(const uint8_t *p) { return rd32(p) | (uint64_t)rd32(p + 4) << 32; }
+static void wr64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+
+static uint64_t smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+	register uint64_t x0 __asm__("x0") = fn, x1 __asm__("x1") = a1, x2 __asm__("x2") = a2, x3 __asm__("x3") = a3;
+	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
+	    "memory", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
+	return x0;
+}
+
+/* ------------------------------------------------------------------ framebuffer console (landscape, 16x16 cells) */
+#define CELL	16
+#define COLS	(FB_W / CELL)
+#define ROWS	(FB_H / CELL)
+static int con_col, con_row;
+static uint32_t con_fg = 0x00ffffff;
+#define SHIM_COLOR	0x00ffd040	/* the shim's own lines; the loader's are white */
+
+static void fb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c)
+{
+	for (uint32_t j = y; j < y + h; j++) {
+		volatile uint32_t *p = (volatile uint32_t *)(FB_BASE + (uint64_t)j * FB_STRIDE) + x;
+		for (uint32_t i = 0; i < w; i++)
+			p[i] = c;
+	}
+}
+
+static void con_putc(uint32_t ch)
+{
+	if (ch == '\r') {
+		con_col = 0;
+		return;
+	}
+	if (ch == '\n' || con_col >= COLS) {
+		con_col = 0;
+		if (++con_row >= ROWS)
+			con_row = 0;	/* wrap to the top, clearing as it goes */
+		fb_fill(0, con_row * CELL, FB_W, CELL, 0);
+		if (ch == '\n')
+			return;
+	}
+	if (ch == '\t') {
+		do
+			con_putc(' ');
+		while (con_col % 4);
+		return;
+	}
+	const uint8_t *g = (const uint8_t *)font8x8_basic[ch < 128 ? ch : '?'];
+	uint32_t x0 = con_col * CELL, y0 = con_row * CELL;
+	for (int y = 0; y < 8; y++) {
+		volatile uint32_t *p = (volatile uint32_t *)(FB_BASE + (uint64_t)(y0 + 2 * y) * FB_STRIDE) + x0;
+		for (int x = 0; x < 8; x++) {
+			uint32_t c = (g[y] >> x) & 1 ? con_fg : 0;	/* font8x8: bit 0 is the leftmost pixel */
+			p[2 * x] = c;
+			p[2 * x + 1] = c;
+			p[FB_W + 2 * x] = c;
+			p[FB_W + 2 * x + 1] = c;
+		}
+	}
+	con_col++;
+}
+
+static void con_puts(const char *s) { while (*s) con_putc((uint8_t)*s++); }
+
+static void con_hex(uint64_t v)
+{
+	con_puts("0x");
+	int started = 0;
+	for (int i = 60; i >= 0; i -= 4) {
+		int d = (v >> i) & 0xf;
+		if (d || started || i == 0) {
+			con_putc("0123456789abcdef"[d]);
+			started = 1;
+		}
+	}
+}
+
+static void say(const char *s, uint64_t v)
+{
+	uint32_t fg = con_fg;
+	con_fg = SHIM_COLOR;
+	con_puts(s);
+	con_hex(v);
+	con_putc('\n');
+	con_fg = fg;
+}
+
+static void note(const char *s)
+{
+	uint32_t fg = con_fg;
+	con_fg = SHIM_COLOR;
+	con_puts(s);
+	con_putc('\n');
+	con_fg = fg;
+}
+
+static void stop(const char *why)
+{
+	con_fg = 0x00ff5050;
+	con_puts("t813 shim: stopped: ");
+	con_puts(why);
+	con_putc('\n');
+	for (;;)
+		__asm__ volatile("wfi");
+}
+
+void exception_report(uint64_t n, uint64_t esr, uint64_t elr, uint64_t far, uint64_t spsr)
+{
+	con_fg = 0x00ff5050;
+	con_puts("\n*** exception (vector ");
+	con_hex(n);
+	con_puts(") esr ");
+	con_hex(esr);
+	con_puts(" elr ");
+	con_hex(elr);
+	con_puts(" far ");
+	con_hex(far);
+	con_puts(" spsr ");
+	con_hex(spsr);
+	con_putc('\n');
+	for (;;)
+		__asm__ volatile("wfi");
+}
+
+/* ------------------------------------------------------------------ display */
+static void display_init(void)
+{
+	uint32_t unpack = r32(RGB0 + 0x34);
+	w32(RGB0 + 0x30, 0x000236ff);			/* SSPP FORMAT: 32 bpp, memory B,G,R,X */
+	w32(RGB1 + 0x30, 0x000236ff);
+	w32(RGB0 + 0x34, (unpack & 0x00ffffff) | 0x03000000);	/* UNPACK: 4 components */
+	w32(RGB1 + 0x34, (unpack & 0x00ffffff) | 0x03000000);
+	w32(RGB0 + 0x24, FB_STRIDE);			/* YSTRIDE0 */
+	w32(RGB1 + 0x24, FB_STRIDE);
+	fb_fill(0, 0, FB_W, FB_H, 0);
+	__asm__ volatile("dsb sy");
+	w32(CTL0 + 0x18, 0x20048);			/* FLUSH CTL0: RGB0 | LM0 | CTL */
+	w32(CTL0 + 0x218, 0x20090);			/* FLUSH CTL1: RGB1 | LM1 | CTL */
+	__asm__ volatile("dsb sy");
+}
+
+/* ------------------------------------------------------------------ the UEFI the loader sees */
+static uint64_t pool_next = POOL_BASE;
+struct claim { uint64_t base, end; };
+static struct claim claims[8];			/* AllocateAddress requests inside the window */
+static int nclaims;
+
+static efi_status EFIAPI bs_unsupported(void) { return EFI_UNSUPPORTED; }
+static efi_status EFIAPI bs_ok(void) { return 0; }
+
+static uint64_t pool_take(uint64_t bytes, uint64_t align, uint64_t max)
+{
+	uint64_t at = (pool_next + align - 1) & ~(align - 1);
+	if (at + bytes > POOL_END || at + bytes - 1 > max)
+		return 0;
+	pool_next = at + bytes;
+	return at;
+}
+
+static efi_status EFIAPI bs_allocate_pages(int type, int mem_type, uint64_t pages, uint64_t *addr)
+{
+	uint64_t bytes = pages << 12;
+	if (type == AllocateAddress) {
+		uint64_t at = *addr;
+		if (at < WIN_BASE || at + bytes > WIN_END || nclaims == 8)
+			return EFI_NOT_FOUND;
+		for (int i = 0; i < nclaims; i++)
+			if (at < claims[i].end && at + bytes > claims[i].base)
+				return EFI_NOT_FOUND;
+		claims[nclaims].base = at;
+		claims[nclaims].end = at + bytes;
+		nclaims++;
+		return 0;
+	}
+	uint64_t at = pool_take(bytes, 0x1000, type == AllocateMaxAddress ? *addr : ~0UL);
+	if (at == 0)
+		return EFI_OUT_OF_RESOURCES;
+	*addr = at;
+	return 0;
+}
+
+static efi_status EFIAPI bs_allocate_pool(int type, uint64_t size, void **buf)
+{
+	uint64_t at = pool_take(size, 16, ~0UL);
+	if (at == 0)
+		return EFI_OUT_OF_RESOURCES;
+	*buf = (void *)at;
+	return 0;
+}
+
+static efi_status EFIAPI bs_free(void) { return 0; }
+
+static efi_memory_descriptor *map_add(efi_memory_descriptor *d, uint32_t type, uint64_t base, uint64_t end)
+{
+	if (end <= base)
+		return d;
+	d->type = type;
+	d->pad = 0;
+	d->phys_start = base;
+	d->virt_start = base;
+	d->pages = (end - base) >> 12;
+	d->attribute = 0xf;			/* UC | WC | WT | WB */
+	return d + 1;
+}
+
+static efi_status EFIAPI bs_get_memory_map(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size,
+    uint32_t *desc_ver)
+{
+	efi_memory_descriptor tmp[24], *d = tmp;
+	/* the RAM Linux reports here (0x20000000 - 0xdfffffff, carve-outs left out), by what it holds now */
+	d = map_add(d, 1, 0x20200000UL, LOADER_DEST);	/* this shim, its refresher core, LK's leftovers */
+	d = map_add(d, 2, LOADER_DEST, POOL_END);	/* the loader and its pages and pool */
+	struct claim c[8];
+	int n = nclaims;
+	for (int i = 0; i < n; i++)
+		c[i] = claims[i];
+	for (int i = 1; i < n; i++)			/* by address */
+		for (int j = i; j > 0 && c[j].base < c[j - 1].base; j--) {
+			struct claim t = c[j];
+			c[j] = c[j - 1];
+			c[j - 1] = t;
+		}
+	uint64_t at = WIN_BASE;
+	for (int i = 0; i < n; i++) {
+		d = map_add(d, EfiConventionalMemory, at, c[i].base);
+		d = map_add(d, EfiLoaderData, c[i].base, c[i].end);
+		at = c[i].end;
+	}
+	d = map_add(d, EfiConventionalMemory, at, WIN_END);
+	d = map_add(d, 0, 0x86800000UL, 0x86c00000UL);	/* small ranges between carve-outs: not offered */
+	d = map_add(d, 0, 0x8e600000UL, 0xa01ff000UL);
+	d = map_add(d, EfiLoaderData, 0xa0400000UL, 0xe0000000UL);	/* framebuffer at 0xa8000000, payload at 0xd0000000 */
+	uint64_t need = (uint64_t)(d - tmp) * sizeof(efi_memory_descriptor);
+	if (desc_size)
+		*desc_size = sizeof(efi_memory_descriptor);
+	if (desc_ver)
+		*desc_ver = 1;
+	if (key)
+		*key = 1;
+	if (*size < need || map == NULL) {
+		*size = need;
+		return EFI_BUFFER_TOO_SMALL;
+	}
+	memcpy(map, tmp, need);
+	*size = need;
+	return 0;
+}
+
+static efi_gop_mode_info gop_info = {
+	.version = 0, .width = FB_W, .height = FB_H,
+	.pixel_format = 1,				/* PixelBlueGreenRedReserved8BitPerColor */
+	.pixels_per_scanline = FB_STRIDE / 4,
+};
+static efi_gop_mode gop_mode = {
+	.max_mode = 1, .mode = 0, .info = &gop_info, .info_size = sizeof(efi_gop_mode_info),
+	.fb_base = FB_BASE, .fb_size = (uint64_t)FB_STRIDE * FB_H,
+};
+static efi_status EFIAPI gop_query(struct efi_gop *self, uint32_t mode, uint64_t *size, efi_gop_mode_info **info)
+{
+	if (mode != 0)
+		return EFI_UNSUPPORTED;
+	*size = sizeof(gop_info);
+	*info = &gop_info;
+	return 0;
+}
+static efi_status EFIAPI gop_set(struct efi_gop *self, uint32_t mode) { return mode == 0 ? 0 : EFI_UNSUPPORTED; }
+static efi_gop gop = { .query_mode = gop_query, .set_mode = gop_set, .blt = (void *)bs_unsupported, .mode = &gop_mode };
+static const efi_guid gop_guid = EFI_GOP_GUID;
+static uint8_t gop_handle_obj, image_handle_obj;
+
+static int is_gop(const efi_guid *g) { return g != NULL && memcmp(g, &gop_guid, sizeof(efi_guid)) == 0; }
+
+static efi_status EFIAPI bs_handle_protocol(efi_handle h, const efi_guid *guid, void **iface)
+{
+	if (is_gop(guid) && h == &gop_handle_obj) {
+		*iface = &gop;
+		return 0;
+	}
+	return EFI_UNSUPPORTED;
+}
+
+static efi_status EFIAPI bs_locate_protocol(const efi_guid *guid, void *registration, void **iface)
+{
+	if (is_gop(guid)) {
+		*iface = &gop;
+		return 0;
+	}
+	return EFI_NOT_FOUND;
+}
+
+static efi_status EFIAPI bs_locate_handle_buffer(int type, const efi_guid *guid, void *key, uint64_t *count,
+    efi_handle **buf)
+{
+	if (!is_gop(guid))
+		return EFI_NOT_FOUND;
+	efi_handle *h;
+	if (bs_allocate_pool(EfiLoaderData, sizeof(efi_handle), (void **)&h) != 0)
+		return EFI_OUT_OF_RESOURCES;
+	h[0] = &gop_handle_obj;
+	*count = 1;
+	*buf = h;
+	return 0;
+}
+
+static efi_status EFIAPI bs_stall(uint64_t us) { delay_us(us); return 0; }
+static efi_status EFIAPI bs_watchdog(uint64_t t, uint64_t c, uint64_t s, char16 *d) { return 0; }
+static efi_status EFIAPI bs_create_event(uint32_t type, uint64_t tpl, void *f, void *ctx, void **event)
+{
+	static uint8_t events[16];
+	static int next;
+	*event = &events[next++ & 15];
+	return 0;
+}
+static efi_status EFIAPI bs_create_event_ex(uint32_t type, uint64_t tpl, void (EFIAPI *f)(void *, void *),
+    const void *ctx, const efi_guid *group, void **event)
+{
+	return bs_create_event(type, tpl, (void *)f, (void *)ctx, event);
+}
+static efi_status EFIAPI bs_check_event(void *event) { return EFI_NOT_READY; }
+static efi_status EFIAPI bs_exit_boot_services(efi_handle image, uint64_t key) { return 0; }
+
+static efi_status EFIAPI rt_get_time(struct efi_time *t, void *cap)
+{
+	memset(t, 0, sizeof(*t));
+	t->year = 2026;
+	t->month = 12;
+	t->day = 20;
+	t->hour = 12;
+	t->timezone = 0x7ff;
+	return 0;
+}
+
+static void EFIAPI rt_reset_system(int type, efi_status status, uint64_t size, void *data)
+{
+	note("t813 shim: reset requested: PS_HOLD");
+	delay_us(500000);
+	w32(PS_HOLD, 0);
+	for (;;)
+		__asm__ volatile("wfi");
+}
+
+static efi_status EFIAPI con_output(struct efi_text_output *self, const char16 *s)
+{
+	while (*s)
+		con_putc(*s++);
+	return 0;
+}
+static efi_status EFIAPI con_test(struct efi_text_output *self, const char16 *s) { return 0; }
+static efi_status EFIAPI con_query(struct efi_text_output *self, uint64_t mode, uint64_t *cols, uint64_t *rows)
+{
+	*cols = COLS;
+	*rows = ROWS;
+	return 0;
+}
+static efi_status EFIAPI con_set_mode(struct efi_text_output *self, uint64_t mode) { return 0; }
+static efi_status EFIAPI con_attr(struct efi_text_output *self, uint64_t attr) { return 0; }
+static efi_status EFIAPI con_clear(struct efi_text_output *self)
+{
+	fb_fill(0, 0, FB_W, FB_H, 0);
+	con_col = con_row = 0;
+	return 0;
+}
+static efi_status EFIAPI con_cursor(struct efi_text_output *self, uint64_t col, uint64_t row)
+{
+	con_col = (int)(col < COLS ? col : 0);
+	con_row = (int)(row < ROWS ? row : 0);
+	return 0;
+}
+static efi_status EFIAPI con_enable(struct efi_text_output *self, uint8_t visible) { return 0; }
+static int32_t con_mode[6] = { 1, 0, 0x07, 0, 0, 0 };	/* max_mode, mode, attribute, column, row, visible */
+static efi_text_output con = {
+	.reset = (void *)bs_ok, .output_string = con_output, .test_string = con_test, .query_mode = con_query,
+	.set_mode = con_set_mode, .set_attribute = con_attr, .clear_screen = con_clear,
+	.set_cursor_position = con_cursor, .enable_cursor = con_enable, .mode = con_mode,
+};
+
+static efi_boot_services bs;
+static efi_runtime_services rt;
+static efi_system_table st;
+static const char16 vendor[] = { 't', '8', '1', '3', ' ', 's', 'h', 'i', 'm', 0 };
+
+static void tables_init(void)
+{
+	void **p;
+	/* every service the loader does not use answers "unsupported" rather than jumping to 0 */
+	for (p = (void **)&bs.raise_tpl; p < (void **)(&bs + 1); p++)
+		*p = (void *)bs_unsupported;
+	for (p = (void **)&rt.get_time; p < (void **)(&rt + 1); p++)
+		*p = (void *)bs_unsupported;
+	bs.hdr.signature = 0x56524553544f4f42ULL;	/* "BOOTSERV" */
+	bs.hdr.revision = (2 << 16) | 70;
+	bs.hdr.header_size = sizeof(bs);
+	bs.allocate_pages = bs_allocate_pages;
+	bs.free_pages = (void *)bs_free;
+	bs.get_memory_map = bs_get_memory_map;
+	bs.allocate_pool = bs_allocate_pool;
+	bs.free_pool = (void *)bs_free;
+	bs.create_event = (void *)bs_create_event;
+	bs.signal_event = (void *)bs_ok;
+	bs.close_event = (void *)bs_ok;
+	bs.check_event = (void *)bs_check_event;
+	bs.handle_protocol = bs_handle_protocol;
+	bs.exit_boot_services = bs_exit_boot_services;
+	bs.stall = bs_stall;
+	bs.set_watchdog_timer = bs_watchdog;
+	bs.locate_handle_buffer = bs_locate_handle_buffer;
+	bs.locate_protocol = bs_locate_protocol;
+	bs.create_event_ex = bs_create_event_ex;
+	rt.hdr.signature = 0x56524553544e5552ULL;	/* "RUNTSERV" */
+	rt.hdr.revision = (2 << 16) | 70;
+	rt.hdr.header_size = sizeof(rt);
+	rt.get_time = rt_get_time;
+	rt.reset_system = rt_reset_system;
+	st.hdr.signature = 0x5453595320494249ULL;	/* "IBI SYST" */
+	st.hdr.revision = (2 << 16) | 70;
+	st.hdr.header_size = sizeof(st);
+	st.vendor = (char16 *)vendor;
+	st.revision = 0x00010000;
+	st.con_out_handle = &gop_handle_obj;
+	st.con_out = &con;
+	st.std_err = &con;
+	st.rt = &rt;
+	st.bs = &bs;
+}
+
+/* ------------------------------------------------------------------ PE32+ relocation */
+typedef efi_status (EFIAPI *efi_entry_fn)(efi_handle, efi_system_table *);
+
+static efi_entry_fn pe_load(const uint8_t *img, uint64_t size, uint8_t *dest)
+{
+	if (rd16(img) != 0x5a4d)
+		stop("loader.efi: no MZ header");
+	uint32_t pe = rd32(img + 0x3c);
+	if (rd32(img + pe) != 0x00004550 || rd16(img + pe + 4) != 0xaa64)
+		stop("loader.efi: not a PE32+ image for AArch64");
+	uint16_t nsec = rd16(img + pe + 6), optsz = rd16(img + pe + 20);
+	const uint8_t *opt = img + pe + 24;
+	if (rd16(opt) != 0x20b)
+		stop("loader.efi: not PE32+");
+	uint32_t entry = rd32(opt + 16), image_size = rd32(opt + 56), headers = rd32(opt + 60);
+	uint64_t image_base = rd64(opt + 24);
+	uint32_t ndirs = rd32(opt + 108);
+	memset(dest, 0, image_size);
+	memcpy(dest, img, headers);
+	const uint8_t *sec = opt + optsz;
+	for (int i = 0; i < nsec; i++, sec += 40) {
+		uint32_t vsize = rd32(sec + 8), va = rd32(sec + 12), raw = rd32(sec + 16), rawoff = rd32(sec + 20);
+		uint32_t n = raw < vsize || vsize == 0 ? raw : vsize;
+		if (va + n > image_size || rawoff + n > size)
+			stop("loader.efi: a section lies outside the image");
+		memcpy(dest + va, img + rawoff, n);
+	}
+	uint64_t delta = (uint64_t)dest - image_base;
+	if (ndirs > 5 && delta != 0) {
+		uint32_t rva = rd32(opt + 112 + 5 * 8), rsize = rd32(opt + 112 + 5 * 8 + 4);
+		uint8_t *p = dest + rva, *end = p + rsize;
+		while (p + 8 <= end) {
+			uint32_t page = rd32(p), bsize = rd32(p + 4);
+			if (bsize < 8)
+				break;
+			for (uint32_t i = 8; i + 2 <= bsize; i += 2) {
+				uint16_t e = rd16(p + i);
+				if (e >> 12 == 10)		/* IMAGE_REL_BASED_DIR64 */
+					wr64(dest + page + (e & 0xfff), rd64(dest + page + (e & 0xfff)) + delta);
+				else if (e >> 12 != 0)
+					stop("loader.efi: a relocation type other than DIR64");
+			}
+			p += bsize;
+		}
+	}
+	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb");
+	return (efi_entry_fn)(dest + entry);
+}
+
+/* ------------------------------------------------------------------ main */
+void shim_main(uint64_t dtb, uint64_t here)
+{
+	display_init();
+	uint64_t on = smc(0xc4000003, KICK_MPIDR, (uint64_t)kick_entry, 0);	/* PSCI CPU_ON: the refresher */
+	con_row = 0;
+	note("t813 shim: Samsung LK -> HakiOS loader -> XNU (Galaxy Tab S2 SM-T813, MSM8976)");
+	say("  running at ", here);
+	say("  LK device tree at ", dtb);
+	say("  image end ", (uint64_t)_image_end);
+	if (here != LINK_BASE)
+		stop("LK did not load the shim at its link address 0x20080000");
+	delay_us(50000);
+	say("  refresher core 3: CPU_ON returned ", on);
+	say("  refresher frames after 50 ms: ", kick_frames);
+
+	uint64_t psize = (uint64_t)(payload_bin_end - payload_bin);
+	if (rd32(payload_bin) != 0x50554e58)		/* "XNUP" */
+		stop("payload: no XNUP magic");
+	memcpy((void *)PAYLOAD_BASE, payload_bin, psize);
+	say("  payload copied to 0xd0000000, bytes ", psize);
+
+	tables_init();
+	efi_entry_fn entry = pe_load(loader_efi, (uint64_t)(loader_efi_end - loader_efi), (uint8_t *)LOADER_DEST);
+	say("  loader.efi relocated to 0x30000000, entry ", (uint64_t)entry);
+	note("  calling efi_main");
+	efi_status s = entry(&image_handle_obj, &st);
+	say("t813 shim: efi_main returned ", s);
+	stop("the loader came back");
+}

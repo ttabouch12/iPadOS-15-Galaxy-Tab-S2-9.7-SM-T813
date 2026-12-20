@@ -142,6 +142,11 @@ PLACEHOLDER_SCREEN = (1125, 2436, 3)    # the iPhone X's, which the display had 
 
 
 def screen(product):
+    # A device whose /product gives no iPhone height (an iPad: artwork-device-subtype 0) names its screen in
+    # IDENTITY_SCREEN=WIDTHxHEIGHTxSCALE, e.g. 1536x2048x2 for the iPad Air 2 (Galaxy Tab S2 port).
+    import os
+    if os.environ.get("IDENTITY_SCREEN"):
+        return tuple(int(v) for v in os.environ['IDENTITY_SCREEN'].split('x'))
     """(width, height, scale) of the iPhone's screen, from its /product."""
     props = dict(product)
     try:
@@ -183,7 +188,8 @@ def identity(raw):
     # (the camera's: the loader takes from it what the hardware here has, the flash so far)
     return platform_name(children), screen(children['product'][0]), [
         ('identity_root', kept(root[0], ROOT_SKIP)), ('identity_product', kept(children['product'][0], NODE_SKIP)),
-        ('identity_haptics', kept(product['haptics'][0], NODE_SKIP)), ('identity_camera', kept(product['camera'][0], NODE_SKIP))]
+        ('identity_haptics', kept(product['haptics'][0], NODE_SKIP) if 'haptics' in product else EMPTY),
+        ('identity_camera', kept(product['camera'][0], NODE_SKIP) if 'camera' in product else EMPTY)]  # an iPad has neither: empty sections
 
 
 BLOB_MAGIC = b'IDNT'

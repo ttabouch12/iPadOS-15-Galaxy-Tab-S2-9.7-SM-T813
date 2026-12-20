@@ -1,0 +1,24 @@
+/dts-v1/;
+// Samsung Galaxy Tab S2 9.7 (SM-T813, gts210vewifi). No UEFI: Samsung's LK boots the t813 shim from boot.img, and the
+// shim gives the loader a small UEFI of its own (GOP on LK's splash framebuffer, the memory map, a timer). The panel is
+// dual-DSI command mode; a spare core (MPIDR 0x3) kicks both halves every frame, so the kernel's drivers leave the
+// display alone (no display { } in soc.dtsi).
+/ {
+	name = "t813";
+	description = "Samsung Galaxy Tab S2 9.7 (SM-T813)";
+	soc = "msm8976";
+	features = <>;
+	// AMOLED, brightness set by LK; nothing here drives it yet.
+	backlight {
+		type = "soft";
+	};
+	// Known by the framebuffer the shim's GOP reports: LK's continuous-splash buffer, 2048x1536 BGRX after the shim.
+	loader {
+		fb-base = <0xa8000000>;
+	};
+	boot {
+		fastboot-product = "gts210vewifi";
+		cpus = <1>;                     // one core until GICv2 secondary start works
+		bootargs = "-v", "rd=md0", "cpus=1";
+	};
+};

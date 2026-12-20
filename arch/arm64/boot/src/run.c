@@ -441,6 +441,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	const struct platform *plat = PLAT;
 	struct dt_writer w = { .base = (uint8_t *)dt_pa, .cur = (uint8_t *)dt_pa, .end = (uint8_t *)dt_pa + dt_max, .depth = 0 };
 	uint64_t cntfrq = READ_SYSREG(CNTFRQ_EL0);
+	/* Firmware that leaves CNTFRQ_EL0 unset (MSM8976 under Samsung LK: only EL3 may write it): the 19.2 MHz
+	 * of Qualcomm's always-on timer, which every Snapdragon of these years runs its counter at. */
+	if (cntfrq == 0) {
+		cntfrq = 19200000;
+		print("CNTFRQ_EL0 is 0: timebase-frequency %d\n", cntfrq);
+	}
 	uint64_t ranges[3] = { 0, plat->io_base, plat->io_size };
 	uint64_t reg2[2];
 	/* Darwin 26 (xnu-12377) asks the bootloader for 4*SHA512 = 256 entropy bytes (prng_random.c);
