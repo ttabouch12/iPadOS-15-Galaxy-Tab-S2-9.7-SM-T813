@@ -793,7 +793,7 @@ static void
 a72_wr(vm_offset_t a, uint32_t v)
 {
 	*(volatile uint32_t *)a = v;
-	__builtin_arm_dsb(DSB_SY);
+	__asm__ volatile ("dsb sy" ::: "memory");
 }
 
 static bool
