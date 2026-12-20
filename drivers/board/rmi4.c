@@ -24,6 +24,7 @@
  * shortcut: a report costs some 0.1 ms of a spinning core per byte (8 a finger); write a BLSP I2C driver if touches
  * take too much of the processor.
  */
+#include <kern/startup.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
@@ -197,6 +198,8 @@ static struct { bool down; uint32_t x, y; } contact[MAX_FINGERS];
 static uint32_t fingers, flip, trace;
 static struct { uint32_t looks, reports, failed, downs; } seen;
 
+static TUNABLE(uint32_t, turned, "fb_turn", 0);
+
 static uint32_t
 scaled(uint32_t raw, uint32_t most, bool mirrored)
 {
@@ -221,6 +224,12 @@ report(const uint8_t *objects)
 		}
 		x = scaled(raw_x, WIRED->max_x, flip & 1);
 		y = scaled(raw_y, WIRED->max_y, flip & 2);
+		if (turned) {                   /* (fb_turn=1: the picture is turned on the panel, MiniIOMobileFramebuffer.cpp) */
+			uint32_t across = x;
+
+			x = 65535 - y;
+			y = across;
+		}
 		if (!contact[id].down) {
 			if (trace && seen.downs < 40) {
 				say("rmi4: finger %u down at %u, %u (type %u)\n", id, raw_x, raw_y, o[0]);

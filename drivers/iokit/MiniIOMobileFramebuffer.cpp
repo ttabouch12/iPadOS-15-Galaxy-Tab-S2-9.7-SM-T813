@@ -124,6 +124,12 @@ static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBNotGiven);
  */
 #define kFBDefaultScale         3
 static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
+/*
+ * fb_turn=1: a panel that is scanned lying on its side (the Galaxy Tab S2's, 2048x1536: its left edge is the tablet's
+ * top). The frames are drawn upright into the back buffer, and turned on their way to the panel: the picture's row y is
+ * the panel's column y, its column x the panel's row height - 1 - x.
+ */
+static TUNABLE(uint32_t, gTurn, "fb_turn", 0);
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
 
@@ -502,6 +508,8 @@ public:
 	IOBufferMemoryDescriptor * fComposeDescriptor;
 	bool            fComposing;
 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
+	uint32_t        fTurnRowBytes;          /* fb_turn: the panel's own (the three above are the back buffer's) */
+	void            rowsToPanel(uint32_t y0, uint32_t y1);
 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
 	MiniIOSurface * fDefaultSurface;
 	uint32_t        fSwapID;
@@ -910,6 +918,12 @@ IOMobileFramebuffer::start(IOService * provider)
 	fPanelWidth = vinfo.v_width;
 	fPanelHeight = vinfo.v_height;
 	fRowBytes = vinfo.v_rowbytes;
+	if (gTurn) {
+		fTurnRowBytes = fRowBytes;
+		fPanelWidth = vinfo.v_height;
+		fPanelHeight = vinfo.v_width;
+		fRowBytes = (fPanelWidth * 4 + 63) & ~63u;
+	}
 	uint32_t width = kFBDefaultWidth, height = kFBDefaultHeight, ownScale = kFBDefaultScale;
 	{
 		IORegistryEntry * chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
@@ -956,7 +970,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	fDiffLeft = fDiffTop = ~0u;
 	printf("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\n", fWidth, fHeight,
 	    fPanelWidth, fPanelHeight, fRowBytes);
-	flipStart();
+	if (!gTurn) {
+		flipStart();
+	}
 	if (fFlipCount != 0) {
 		gFlipping = this;
 	}
@@ -965,7 +981,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	if (gScan) {
 		scanCalibrate();
 	}
-	if (gDoubleBuffer || hakios_backlight_soft()) {
+	if (gDoubleBuffer || gTurn || hakios_backlight_soft()) {
 		vm_size_t backBufferSize = (vm_size_t) fPanelHeight * fRowBytes;
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 		    kIODirectionInOut, backBufferSize, 64);
@@ -1812,7 +1828,7 @@ IOMobileFramebuffer::helperMain(void * self, wait_result_t result __unused)
 			if (y1 > y0 && fb->fBackBuffer != NULL && fb->fBase != NULL) {
 				bool timely = scanWaitRows(y0, y1, job->target);
 
-				toPanel(fb->fBase + (size_t) y0 * fb->fRowBytes, fb->fBackBuffer + (size_t) y0 * fb->fRowBytes, (size_t) (y1 - y0) * fb->fRowBytes);
+				fb->rowsToPanel((uint32_t) y0, (uint32_t) y1);
 				if (!timely || !scanInTime(y0, job->target)) {
 					__atomic_fetch_add(&fb->fScanLate, 1, __ATOMIC_RELAXED);
 				}
@@ -1925,9 +1941,36 @@ IOMobileFramebuffer::redrawForLight(void)
 {
 	IOLockLock(fLock);
 	if (fBackBuffer != NULL && fGraphics) {
-		toPanel(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes);
+		rowsToPanel(0, fPanelHeight);
 	}
 	IOLockUnlock(fLock);
+}
+
+/* rows [y0, y1) of the back buffer to the panel */
+void
+IOMobileFramebuffer::rowsToPanel(uint32_t y0, uint32_t y1)
+{
+	if (!gTurn) {
+		toPanel(fBase + (size_t) y0 * fRowBytes, fBackBuffer + (size_t) y0 * fRowBytes, (size_t) (y1 - y0) * fRowBytes);
+		return;
+	}
+	/* squares of 16: 16 rows read along, 16 pixels of a panel's row written along */
+	for (uint32_t ty = y0; ty < y1; ty += 16) {
+		const uint32_t yEnd = ty + 16 < y1 ? ty + 16 : y1;
+
+		for (uint32_t tx = 0; tx < fPanelWidth; tx += 16) {
+			const uint32_t xEnd = tx + 16 < fPanelWidth ? tx + 16 : fPanelWidth;
+
+			for (uint32_t x = tx; x < xEnd; x++) {
+				volatile uint32_t * to = (volatile uint32_t *) (fBase + (size_t) (fPanelWidth - 1 - x) * fTurnRowBytes);
+				const uint8_t * from = fBackBuffer + (size_t) ty * fRowBytes + (size_t) x * 4;
+
+				for (uint32_t y = ty; y < yEnd; y++, from += fRowBytes) {
+					to[y] = *(const uint32_t *) (const void *) from;
+				}
+			}
+		}
+	}
 }
 
 void
@@ -1939,7 +1982,7 @@ IOMobileFramebuffer::copyBackBuffer(void)
 	if (fThreads <= 1 || fHelpersStarted + 1 < fThreads) {
 		bool timely = scanWaitRows(0, (int32_t) fPanelHeight, fScanTarget);
 
-		toPanel(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes);
+		rowsToPanel(0, fPanelHeight);
 		if (!timely || !scanInTime(0, fScanTarget)) {
 			__atomic_fetch_add(&fScanLate, 1, __ATOMIC_RELAXED);
 		}
@@ -1962,7 +2005,7 @@ IOMobileFramebuffer::copyBackBuffer(void)
 	int32_t y1 = (int32_t) ((int64_t) fPanelHeight / fThreads);
 	bool timely = scanWaitRows(y0, y1, fScanTarget);
 
-	toPanel(fBase, fBackBuffer, (size_t) (y1 - y0) * fRowBytes);
+	rowsToPanel((uint32_t) y0, (uint32_t) y1);
 	if (!timely || !scanInTime(y0, fScanTarget)) {
 		__atomic_fetch_add(&fScanLate, 1, __ATOMIC_RELAXED);
 	}
