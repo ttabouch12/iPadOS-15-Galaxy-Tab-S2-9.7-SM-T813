@@ -108,6 +108,29 @@ struct minisurf_aux {
 
 #define MINISURF_AUX_OFFSET     0x400           /* of the aux structure inside the shared page */
 
+/*
+ * The same state as Darwin 21's clients (iPadOS 15.8.8) read it, kept beside it in the shared page: its
+ * IOSurface.framework's getters, read one by one. Its attachments are the first 0x70 bytes, at 0x30.
+ */
+struct minisurf_shared15 {
+	uint64_t registryID;                    /* 0x00 */
+	uint16_t accelID;                       /* 0x08 */
+	uint16_t accelSubID;                    /* 0x0a */
+	uint32_t seed;                          /* 0x0c */
+	uint32_t reserved10;
+	uint32_t useCount;                      /* 0x14 */
+	uint32_t valuesSeed;                    /* 0x18 */
+	uint32_t ycbcrMatrix;                   /* 0x1c */
+	uint32_t valuesSize;                    /* 0x20 */
+	uint8_t  pixelSizeCasting;              /* 0x24 */
+	uint8_t  displayable;                   /* 0x25 */
+	uint8_t  sysMemOnly;                    /* 0x26 */
+	uint8_t  reserved27;
+	uint64_t protectionOptions;             /* 0x28 */
+	uint8_t  attachments[0x70];             /* 0x30 */
+};
+#define MINISURF_SHARED15_OFFSET 0x800          /* inside the shared page */
+
 class MiniIOSurface : public OSObject
 {
 	OSDeclareDefaultStructors(MiniIOSurface);

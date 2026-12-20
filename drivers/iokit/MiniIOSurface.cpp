@@ -47,6 +47,9 @@ static_assert(sizeof(struct minisurf_result) + 20 * sizeof(struct minisurf_plane
 /* IOConnectCallMethod selectors of IOSurfaceRootUserClient (Darwin 16.5) */
 enum {
 	kSurfaceMethodCreate            = 0,
+	kSurfaceMethodRelease15         = 1,    /* Darwin 21: what are traps later on (below) */
+	kSurfaceMethodLock15            = 2,
+	kSurfaceMethodUnlock15          = 3,
 	kSurfaceMethodLookup            = 4,
 	kSurfaceMethodSetYCbCrMatrix    = 5,
 	kSurfaceMethodWrapClientImage   = 6,
@@ -56,6 +59,8 @@ enum {
 	kSurfaceMethodRemoveValue       = 11,
 	kSurfaceMethodBindAccel         = 12,
 	kSurfaceMethodInit              = 13,
+	kSurfaceMethodIncrementUseCount15 = 14,
+	kSurfaceMethodDecrementUseCount15 = 15,
 	kSurfaceMethodLog               = 19,
 	kSurfaceMethodSetPurgeable      = 20,
 	kSurfaceMethodSetOwnership      = 21,
@@ -484,6 +489,27 @@ MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t * freed, uint64_t
 	gSurfaceMaking = gSurfaceFreeing = 0;
 }
 
+/* What Darwin 21's clients read of the shared state, brought up to date. */
+static void
+MiniIOSurfaceMirror15(MiniIOSurface * s)
+{
+	const struct minisurf_shared * sh = s->shared();
+	struct minisurf_shared15 * o = (struct minisurf_shared15 *) (void *) ((uint8_t *) s->shared() + MINISURF_SHARED15_OFFSET);
+
+	o->registryID = sh->registryID;
+	o->accelID = sh->accelID;
+	o->accelSubID = sh->accelSubID;
+	o->seed = sh->seed;
+	o->useCount = s->useCount[0] + s->useCount[1];
+	o->ycbcrMatrix = sh->attachments[MINISURF_ATTACHMENT_YCBCR_MATRIX];
+	o->valuesSize = sh->valuesSize;
+	o->pixelSizeCasting = sh->pixelSizeCasting;
+	o->displayable = sh->displayable;
+	o->sysMemOnly = sh->sysMemOnly;
+	o->protectionOptions = s->info.protectionOptions;
+	o->valuesSeed = sh->valuesSeed;         /* (last: a client that sees it reads the size) */
+}
+
 /* The values changed: a new seed, and how much room a client needs to fetch them. */
 void
 MiniIOSurface::updateValuesState(void)
@@ -502,6 +528,7 @@ MiniIOSurface::updateValuesState(void)
 	}
 	sh->valuesSeed = (sh->valuesSeed + 2) | 1;
 	sh->valuesSize = size;
+	MiniIOSurfaceMirror15(this);
 }
 
 static uint32_t
@@ -1013,6 +1040,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	sh->pixelSizeCasting = (uint8_t) dictNumber(props, "IOSurfacePixelSizeCastingAllowed", 1);
 	sh->displayable = 1;
 	sh->sysMemOnly = (uint8_t) dictNumber(props, "IOSurfaceSysMemOnly", 0);
+	MiniIOSurfaceMirror15(s);
 	IOLockUnlock(gSurfaceLock);
 
 	*error = kIOReturnSuccess;
@@ -1358,6 +1386,8 @@ class IOSurfaceRootUserClient : public IOUserClient
 	void dropRef(struct minisurf_client_ref * ref);
 	IOReturn returnSurface(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args);
 	IOReturn returnSurface26(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args);
+	IOReturn returnSurface15(struct minisurf_client_ref * ref, IOExternalMethodArguments * args);
+	IOReturn methodLock15(IOExternalMethodArguments * args, bool locking);
 
 	IOReturn method(uint32_t selector, IOExternalMethodArguments * args);
 	IOReturn methodInit(IOExternalMethodArguments * args);
@@ -1558,6 +1588,7 @@ IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
 		s->useCount[c] -= ref->use[c];
 	}
 	s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
+	MiniIOSurfaceMirror15(s);
 	OSSafeReleaseNULL(ref->map);
 	OSSafeReleaseNULL(ref->pixelMap);
 	*ref = fRefs[--fRefCount];
@@ -1639,6 +1670,69 @@ IOSurfaceRootUserClient::returnSurface26(struct minisurf_client_ref * ref, bool 
 	return kIOReturnSuccess;
 }
 
+/*
+ * The description Darwin 21's IOSurface.framework takes: it reserves 0xf60 bytes, for 32 planes. The header is Darwin
+ * 16.5's without the protection options (they are in the shared page), 0x60 bytes; a plane is 0x78 bytes, the same as
+ * 16.5's as far as 0x58 and with the extended pixels at 0x68. Nothing of it says "known": its client keeps its
+ * surfaces in a table of its own, and takes every description whole, that of a lock too.
+ */
+#define MINISURF_RESULT15_HEADER 0x60
+#define MINISURF_PLANE15_SIZE    0x78
+#define MINISURF_RESULT15_MAX    (MINISURF_RESULT15_HEADER + 32 * MINISURF_PLANE15_SIZE)
+static_assert(MINISURF_RESULT15_MAX == 0xf60, "Darwin 21 result size");
+static_assert(offsetof(struct minisurf_result, protectionOptions) == MINISURF_RESULT15_HEADER, "Darwin 21 header");
+static_assert(offsetof(struct minisurf_shared15, attachments) == 0x30, "Darwin 21 shared layout");
+
+IOReturn
+IOSurfaceRootUserClient::returnSurface15(struct minisurf_client_ref * ref, IOExternalMethodArguments * args)
+{
+	MiniIOSurface * s = ref->surface;
+	const uint32_t planes = s->info.planeCount ? s->info.planeCount : 1;
+	mach_vm_address_t address = ref->map->getAddress();
+	uint8_t * r = (uint8_t *) args->structureOutput;
+
+	bzero(r, MINISURF_RESULT15_MAX);
+	memcpy(r, &s->info, MINISURF_RESULT15_HEADER);
+	put64(r, 0x00, s->client == NULL ? address + PAGE_SIZE :
+	    ref->pixelMap != NULL ? ref->pixelMap->getAddress() : s->clientAddress);
+	put64(r, 0x08, address + MINISURF_SHARED15_OFFSET);
+	put64(r, 0x10, address + MINISURF_AUX_OFFSET);
+	put32(r, 0x48, s->shared()->seed);
+	for (uint32_t k = 0; k < planes; k++) {
+		uint8_t * o = r + MINISURF_RESULT15_HEADER + k * MINISURF_PLANE15_SIZE;
+
+		memcpy(o, &s->planes[k], 0x58);
+		memcpy(o + 0x68, s->planes[k].extendedPixels, sizeof(s->planes[k].extendedPixels));
+	}
+	args->structureOutputSize = MINISURF_RESULT15_MAX;
+	return kIOReturnSuccess;
+}
+
+/* Darwin 21 locks and unlocks with a method (2, 3) that gives the surface's description back, not with a trap. */
+IOReturn
+IOSurfaceRootUserClient::methodLock15(IOExternalMethodArguments * args, bool locking)
+{
+	struct minisurf_client_ref * ref;
+	uint32_t in[2];
+	IOReturn ret;
+
+	if (args->structureInput == NULL || args->structureInputSize < sizeof(in) || args->structureOutput == NULL ||
+	    args->structureOutputSize < MINISURF_RESULT15_MAX) {
+		return kIOReturnBadArgument;
+	}
+	memcpy(in, args->structureInput, sizeof(in));
+	ret = locking ? trapLock((void *) (uintptr_t) in[0], (void *) (uintptr_t) in[1], NULL, NULL, NULL, NULL) :
+	    trapUnlock((void *) (uintptr_t) in[0], (void *) (uintptr_t) in[1], NULL, NULL, NULL, NULL);
+	if (ret != kIOReturnSuccess) {
+		return ret;
+	}
+	IOLockLock(gSurfaceLock);
+	ref = findRef(in[0], false);
+	ret = ref != NULL ? returnSurface15(ref, args) : kIOReturnNotFound;
+	IOLockUnlock(gSurfaceLock);
+	return ret;
+}
+
 /* Describe the surface to the client. known: it has the surface already, do not build a second view. */
 IOReturn
 IOSurfaceRootUserClient::returnSurface(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args)
@@ -1650,6 +1744,9 @@ IOSurfaceRootUserClient::returnSurface(struct minisurf_client_ref * ref, bool kn
 
 	if (r == NULL || args->structureOutputSize < size) {
 		return kIOReturnBadArgument;
+	}
+	if (args->structureOutputSize == MINISURF_RESULT15_MAX) {
+		return returnSurface15(ref, args);
 	}
 	if (args->structureOutputSize >= MINISURF_RESULT26_MAX) {
 		return returnSurface26(ref, known, args);
@@ -2389,6 +2486,20 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
 		return methodCreate(args);
 	case kSurfaceMethodLookup:
 		return methodLookup(args);
+	case kSurfaceMethodRelease15:
+		if (args->scalarInputCount < 1) {
+			return kIOReturnBadArgument;
+		}
+		return trapRelease((void *) (uintptr_t) args->scalarInput[0], NULL, NULL, NULL, NULL, NULL);
+	case kSurfaceMethodLock15:
+	case kSurfaceMethodUnlock15:
+		return methodLock15(args, selector == kSurfaceMethodLock15);
+	case kSurfaceMethodIncrementUseCount15:
+	case kSurfaceMethodDecrementUseCount15:
+		if (args->scalarInputCount < 1) {
+			return kIOReturnBadArgument;
+		}
+		return useCountCommon((uint32_t) args->scalarInput[0], 0, selector == kSurfaceMethodIncrementUseCount15 ? 1 : -1);
 	case kSurfaceMethodLookupFromPort:
 		return methodLookupFromPort(args);
 	case kSurfaceMethodCreatePort:
@@ -2462,6 +2573,7 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
 		if (ref != NULL) {
 			ref->surface->shared()->accelID = (uint16_t) args->scalarInput[1];
 			ref->surface->shared()->accelSubID = (uint16_t) args->scalarInput[2];
+			MiniIOSurfaceMirror15(ref->surface);
 		}
 		IOLockUnlock(gSurfaceLock);
 		return ref ? kIOReturnSuccess : kIOReturnNotFound;
@@ -2474,6 +2586,7 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
 		ref = findRef((uint32_t) args->scalarInput[0], false);
 		if (ref != NULL) {
 			ref->surface->shared()->attachments[MINISURF_ATTACHMENT_YCBCR_MATRIX] = (uint8_t) args->scalarInput[1];
+			MiniIOSurfaceMirror15(ref->surface);
 		}
 		IOLockUnlock(gSurfaceLock);
 		return ref ? kIOReturnSuccess : kIOReturnNotFound;
@@ -2953,6 +3066,7 @@ IOSurfaceRootUserClient::useCountCommon(uint32_t sid, uint32_t category, int del
 			ref->use[category] += delta;
 			s->useCount[category] += delta;
 			s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
+			MiniIOSurfaceMirror15(s);
 		}
 		ret = kIOReturnSuccess;
 	}
@@ -3000,6 +3114,7 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 				}
 			}
 			sh->seed++;
+			MiniIOSurfaceMirror15(s);
 			if (s->snapshotLock != NULL) {
 				IOLockUnlock(s->snapshotLock);
 			}
