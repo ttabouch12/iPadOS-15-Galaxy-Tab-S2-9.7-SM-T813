@@ -155,7 +155,20 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -2031,6 +2032,28 @@ ipc_sec_policy_configs_validate(void)
+@@ -408,6 +409,12 @@ ipc_policy_allow_legacy_send_trap(
+ 	mach_msg_id_t           msgid,
+ 	mach_msg_option64_t     opts)
+ {
++#if DEVELOPMENT || DEBUG
++	if (allow_legacy_mach_msg) {
++		/* hakios: user space of before Darwin 22 (iPadOS 15) has no other way, its platform binaries included */
++		return MACH_MSG_SUCCESS;
++	}
++#endif
+ 	/* equivalent to ENHANCED_V0 */
+ 	if ((opts & MACH64_POLICY_ENHANCED) == 0) {
+ #if __x86_64__
+@@ -2031,6 +2038,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  
@@ -184,6 +197,18 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  ipc_sec_policy_config_t*
  ipc_sec_policy_config_get(ipc_sec_policy_t p)
  {
+diff --git a/osfmk/ipc/ipc_policy.h b/osfmk/ipc/ipc_policy.h
+--- a/osfmk/ipc/ipc_policy.h
++++ b/osfmk/ipc/ipc_policy.h
+@@ -56,7 +56,7 @@ __exported_push_hidden
+ #if XNU_TARGET_OS_OSX
+ #define IPC_HAS_LEGACY_MACH_MSG_TRAP    1
+ #else
+-#define IPC_HAS_LEGACY_MACH_MSG_TRAP    0
++#define IPC_HAS_LEGACY_MACH_MSG_TRAP    1 /* hakios: for iPadOS 15, with boot-arg allow_legacy_mach_msg=1 */
+ #endif /* XNU_TARGET_OS_OSX */
+ 
+ /*!
 diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
 --- a/osfmk/ipc/mach_port.c
 +++ b/osfmk/ipc/mach_port.c
