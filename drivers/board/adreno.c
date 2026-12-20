@@ -1433,8 +1433,6 @@ space_stream(struct gpu_space *space, uint32_t match, uint32_t stream)
 }
 
 /* Give a context our tables and send a stream through it; `match` is the entry of the stream table to use. */
-static uint32_t space_tcr = SMMU_TCR_39_BITS;
-
 static bool
 space_on(struct gpu_space *space, uint32_t match, uint32_t stream)
 {
@@ -1448,7 +1446,7 @@ space_on(struct gpu_space *space, uint32_t match, uint32_t stream)
 	put(&smmu, "cba2r", smmu_page + SMMU_CBA2R(space->context), SMMU_CBA2R_64_BIT);
 	put(&smmu, "cbar", smmu_page + SMMU_CBAR(space->context), SMMU_CBAR_STAGE_1);
 	put(&smmu, "cb tcr2", context + SMMU_CB_TCR2, SMMU_TCR2);
-	put(&smmu, "cb tcr", context + SMMU_CB_TCR, space_tcr);
+	put(&smmu, "cb tcr", context + SMMU_CB_TCR, SMMU_TCR_39_BITS);
 	put(&smmu, "cb ttbr0, low", context + SMMU_CB_TTBR0, (uint32_t)root);
 	put(&smmu, "cb ttbr0, high", context + SMMU_CB_TTBR0 + 4, (uint32_t)(root >> 32));
 	put(&smmu, "cb ttbr1, low", context + SMMU_CB_TTBR1, 0);

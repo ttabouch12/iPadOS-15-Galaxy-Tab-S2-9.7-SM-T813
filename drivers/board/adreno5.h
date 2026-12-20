@@ -51,6 +51,44 @@ a5_report(const char *why)
 	}
 }
 
+/*
+ * Context 0 of the GPU's SMMU with the core's tables. Only the context's own page is ours: which stream goes there, and
+ * the context's kind (CBAR, CBA2R), are the firmware's, set as they are needed, and a write to them comes back as an
+ * SError. CBA2R says 32 bits, so: the long descriptors of 32-bit ARM (EAE), which are the same tables entered at level 1
+ * for 4 GB of addresses, all this driver gives out.
+ */
+static bool
+a5_space_on(void)
+{
+	vm_offset_t cb = smmu.base + smmu_context(&core_space);
+	uint64_t root = core_space.tables[0].phys;
+
+	for (uint32_t i = 0; i < core_space.table_count; i++) {
+		to_memory((vm_offset_t)core_space.tables[i].table, 4096);
+	}
+	wr(cb + SMMU_CB_SCTLR, 0);
+	wr(cb + SMMU_CB_TCR2, 7u << 15 | 1u);
+	wr(cb + SMMU_CB_TCR, 1u << 31 | 1u << 23);      /* EAE, EPD1 */
+	wr(cb + SMMU_CB_MAIR0, SMMU_MAIR0);
+	wr(cb + SMMU_CB_MAIR1, 0);
+	wr(cb + SMMU_CB_TTBR0, (uint32_t)root);
+	wr(cb + SMMU_CB_TTBR0 + 4, (uint32_t)(root >> 32));
+	wr(cb + SMMU_CB_TTBR1, 0);
+	wr(cb + SMMU_CB_TTBR1 + 4, 0);
+	wr(cb + SMMU_CB_FSR, SMMU_FSR_ALL);
+	wr(cb + SMMU_CB_TLBIASID, 0);
+	wr(cb + SMMU_CB_TLBSYNC, 1);
+	for (int i = 0; i < 1000 && (rd(cb + SMMU_CB_TLBSTATUS) & 1); i++) {
+		spin_us(10);
+	}
+	wr(cb + SMMU_CB_SCTLR, 7);                      /* AFE, TRE, on; a fault is recorded and the core goes on */
+	if ((rd(cb + SMMU_CB_SCTLR) & 1) == 0 || rd(cb + SMMU_CB_TTBR0) != (uint32_t)root) {
+		printf("adreno5: the SMMU's context does not take our tables\n");
+		return false;
+	}
+	return true;
+}
+
 /* The ring let run, and the core's word awaited in the scratch page at `at`: 100 ms at most. */
 static bool
 a5_run(const char *what, uint32_t at, uint32_t word)
@@ -111,12 +149,7 @@ a5_start(void)
 			return;
 		}
 	}
-	/*
-	 * (the firmware does not give this kernel the contexts' 64-bit form, CBA2R: the long descriptors of 32-bit ARM, EAE, then.
-	 * They are the same tables, entered at level 1 for 4 GB of addresses, all this driver gives out)
-	 */
-	space_tcr = 1u << 31 | 1u << 23;
-	if (!space_on(&core_space, 0, 0)) {
+	if (!a5_space_on()) {
 		return;
 	}
 	core_space_is_on = true;
