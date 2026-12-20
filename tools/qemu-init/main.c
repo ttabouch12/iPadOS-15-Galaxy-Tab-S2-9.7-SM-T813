@@ -286,6 +286,7 @@ command_clear(int argc, char **argv)
 	(void)argc;
 	(void)argv;
 	say("\033[H\033[2J");
+	osk_redraw();
 }
 
 void
@@ -474,6 +475,9 @@ start_with_stack(long *stack)
 			argv++;
 		}
 		syscall6(SYS_exit, run_words(argc - 1, argv + 1) ? 0 : 127, 0, 0, 0, 0, 0);
+	}
+	if (fd >= 0) {
+		osk_start();
 	}
 	say("\n");
 	say("================================================================\n");

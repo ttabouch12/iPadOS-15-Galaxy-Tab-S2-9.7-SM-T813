@@ -129,6 +129,10 @@ void copy_bytes(void *to, const void *from, size_t n);
 int sysctl_string(const char *name, char *out, size_t size);
 int sysctl_number(const char *name, uint64_t *value);
 
+/* osk.c: a keyboard on the touch screen, where there is one */
+void osk_start(void);
+void osk_redraw(void);
+
 /* the commands: argc words, the command's name first (main.c lists them for the shell) */
 void command_about(int argc, char **argv);
 void command_alarm(int argc, char **argv);
