@@ -1694,7 +1694,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3316,23 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3316,31 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  
@@ -1708,7 +1708,15 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  
 +	{
 +		/* hakios: the panic text below gets cut short this early; the syndrome first, on one line */
++		static volatile unsigned said;
 +		char line[200];
++
++		/* (one of them leads to the next: what came before the first is what is wanted of a log in a ring) */
++		if (said++ >= 3) {
++			for (;;) {
++				__builtin_arm_wfe();
++			}
++		}
 +		snprintf(line, sizeof(line), "hakios: early exception esr=0x%llx far=0x%lx pc=0x%llx x20=0x%llx x21=0x%llx\n",
 +		    esr, far, get_saved_state_pc(&context->ss), get_saved_state_reg(&context->ss, 20),
 +		    get_saved_state_reg(&context->ss, 21));
