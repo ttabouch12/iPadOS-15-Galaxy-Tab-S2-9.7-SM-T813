@@ -51,6 +51,10 @@ static const char *const left_out[] = { VAR "/staged_system_apps", VAR "/MobileA
 	"<key>success</key><true/><key>buildVersion</key><string>19H422</string></dict>")
 
 /* the setup assistant has run, as it says so itself (userland/userland/build.sh) */
+/* daemons that fill this memory and nothing waits for (ramfs logs, QEMU 2026-12-20): logd_helper copies the shared
+ * cache's log text (77 MB), analyticsd grows config.sqlite-wal past 45 MB, awdd its persistent.db */
+#define DISABLED        PLIST("<key>com.apple.logd_helper</key><true/><key>com.apple.analyticsd</key><true/>" \
+	"<key>com.apple.awdd</key><true/>")
 #define SETUP_DONE      PLIST("<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/><key>ForceNoBuddy</key><true/>" \
 	"<key>SetupVersion</key><integer>99</integer><key>SetupState</key><string>SetupUsingAssistant</string>" \
 	"<key>SetupLastExit</key><date>2026-10-01T00:00:00Z</date>")
@@ -60,6 +64,7 @@ static const struct { const char *path; uint32_t mode, id; const char *text; } m
 	{ VAR "/log/com.apple.xpc.launchd", 0755, 0, NULL }, { VAR "/db", 0755, 0, NULL },
 	{ VAR "/db/uuidtext", 0755, 272, NULL }, { VAR "/db/diagnostics", 0755, 272, NULL },
 	{ VAR "/db/diagnostics/timesync", 0755, 272, NULL }, { VAR "/db/timezone", 0755, 0, NULL },
+	{ VAR "/db/com.apple.xpc.launchd", 0755, 0, NULL }, { VAR "/db/com.apple.xpc.launchd/disabled.plist", 0644, 0, DISABLED },
 	{ VAR "/containers", 0755, 0, NULL }, { VAR "/containers/Data", 0755, 0, NULL },
 	{ VAR "/containers/Shared", 0755, 0, NULL }, { VAR "/containers/Bundle", 0755, 0, NULL },
 	{ VAR "/preferences", 0755, 0, NULL },
@@ -315,6 +320,9 @@ hakios_var_ram_init(void)
 		int wrong = put(made[i].path, made[i].text != NULL ? VREG : VDIR, made[i].mode, made[i].id, made[i].id, made[i].text,
 		    made[i].text != NULL ? (uint32_t)strlen(made[i].text) : 0, ctx);
 
+		if (wrong == EEXIST && made[i].text != NULL) {
+			printf("var_ram: %s: the template has one, kept\n", made[i].path);
+		}
 		if (wrong && wrong != EEXIST) {
 			note("not made", made[i].path, wrong);
 		}

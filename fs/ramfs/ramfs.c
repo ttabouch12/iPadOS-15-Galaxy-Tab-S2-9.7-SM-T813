@@ -2204,10 +2204,27 @@ ramfs_write(struct vnop_write_args *ap)
 			node->rn_mode &= ~(S_ISUID | S_ISGID);
 		}
 		new_size = node->rn_size;
+		uint64_t total_mb = (rm->rm_pages * PAGE_SIZE) >> 20;
 		lck_mtx_unlock(&rm->rm_lock);
 
 		if (new_size != old_size) {
 			(void)ubc_setsize(vp, (off_t)new_size);
+		}
+		/* who fills memory: a file crossing a 4 MB step, the mount crossing a 16 MB one; its name and its writer */
+		static uint64_t ramfs_logged_total_mb;
+		if ((new_size >> 22) > (old_size >> 22) || total_mb >= ramfs_logged_total_mb + 16) {
+			const char *name = vnode_getname(vp);
+			char who[MAXCOMLEN + 1];
+
+			if (total_mb >= ramfs_logged_total_mb + 16) {
+				ramfs_logged_total_mb = total_mb;
+			}
+			proc_selfname(who, sizeof(who));
+			printf("ramfs: %s is %llu KB (inode %llu), %llu MB in all; written by %s[%d]\n", name ? name : "?",
+			    new_size >> 10, node->rn_ino, total_mb, who, proc_selfpid());
+			if (name != NULL) {
+				vnode_putname(name);
+			}
 		}
 		/* cached pages of the range are stale now: brought up to date in place */
 		if (ubc_pages_resident(vp)) {
