@@ -15,6 +15,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/buf.h>
 #include <sys/conf.h>
+#include <sys/board/input.h>
 #include <sys/disk.h>
 #include <sys/errno.h>
 #include <sys/systm.h>
@@ -300,7 +301,7 @@ sd_thread(__unused void *parameter, __unused wait_result_t result)
 	thread_terminate(current_thread());
 }
 
-void hakios_sdhci_init(void);
+static bool sd_started;
 
 void
 hakios_sdhci_init(void)
@@ -308,9 +309,10 @@ hakios_sdhci_init(void)
 	uint32_t enabled = 0;
 	thread_t thread;
 
-	if (!PE_parse_boot_argn("sd", &enabled, sizeof(enabled)) || !enabled || !hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+	if (sd_started || !PE_parse_boot_argn("sd", &enabled, sizeof(enabled)) || !enabled || !hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
 		return;
 	}
+	sd_started = true;
 	hc = ml_io_map(0x07864900, 0x200);
 	core = ml_io_map(0x07864000, 0x800);
 	gcc = ml_io_map(0x01800000, 0x80000);
@@ -326,4 +328,15 @@ hakios_sdhci_init(void)
 	} else {
 		say("sd: cannot start its thread\n");
 	}
+}
+
+/* (called before the drivers are started: this one is started now, and has ten seconds) */
+int
+hakios_sdhci_root(void)
+{
+	hakios_sdhci_init();
+	for (unsigned i = 0; sd_started && !sd_ready && i < 1000; i++) {
+		sleep_ms(10);
+	}
+	return sd_ready ? makedev(sd_bmajor, 0) : -1;
 }

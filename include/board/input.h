@@ -71,6 +71,7 @@ void hakios_ft5x06_quiesce(void);       /* its polling stopped, the chip powered
 void hakios_rmi4_init(void);            /* touchscreen=1: a Synaptics RMI4 controller on I2C (feature touch-rmi4) */
 void hakios_rmi4_quiesce(void);         /* its polling stopped, the chip powered off: at the run's end and on a panic's way out */
 void hakios_sdhci_init(void);           /* boot-arg sd=1: its microSD card, /dev/sd0 (feature sdhci-msm8976) */
+int hakios_sdhci_root(void);            /* ... as the root (rd=sd0): its dev_t once it is there, -1: none */
 void hakios_gpio_keys_init(void);       /* boot-arg gpio_keys=1: the Galaxy Tab S2's keys (feature gpio-keys) */
 void hakios_gpio_keys_quiesce(void);
 void hakios_goodix_init(void);         /* boot-arg touchscreen=1: the phone's Goodix or FocalTech touch screen */

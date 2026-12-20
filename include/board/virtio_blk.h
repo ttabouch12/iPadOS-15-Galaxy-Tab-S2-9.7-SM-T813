@@ -9,6 +9,7 @@
 #include <sys/types.h>
 
 void hakios_virtio_blk_init(void);
+dev_t hakios_virtio_blk_root(void);
 bool hakios_virtio_blk_dev(dev_t dev);    /* one of its devices */
 
 #endif /* _SYS_HAKIOS_VIRTIO_BLK_H_ */

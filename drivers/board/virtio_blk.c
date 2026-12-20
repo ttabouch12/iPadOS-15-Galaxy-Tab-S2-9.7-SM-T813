@@ -498,8 +498,8 @@ hakios_virtio_blk_init(void)
 	struct blk_device *d = &blk_dev;
 	int slot;
 
-	if (!PE_parse_boot_argn("virtio_blk", &enabled, sizeof(enabled)) || !enabled) {
-		return;
+	if (blk_ready || !PE_parse_boot_argn("virtio_blk", &enabled, sizeof(enabled)) || !enabled) {
+		return;                 /* (or started already, as the root: hakios_virtio_blk_root()) */
 	}
 	if (!hakios_board_has(HAKIOS_HAS_VIRTIO)) {
 		printf("virtio-blk: disabled: this board's board.dts lists no \"virtio\"\n");
@@ -546,6 +546,14 @@ hakios_virtio_blk_init(void)
 		return;
 	}
 	printf("virtio-blk: no block device on the bus\n");
+}
+
+/* the disk as the root (boot-arg rd=rvblk0), -1: none */
+dev_t
+hakios_virtio_blk_root(void)
+{
+	hakios_virtio_blk_init();
+	return blk_ready ? makedev(blk_bmajor, 0) : -1;
 }
 
 void

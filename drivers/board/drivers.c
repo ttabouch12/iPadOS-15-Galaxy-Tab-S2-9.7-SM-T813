@@ -66,6 +66,25 @@ touch_controller_init(void)
 	}
 }
 
+/*
+ * The root on a disk of one of the drivers here: boot-arg rd=sd0 or rd=rvblk0 (iokit/bsddev/IOKitBSDInit.cpp asks, before
+ * hakios_drivers_init()). The driver is started now, and waited for.
+ */
+bool hakios_storage_is(const char *name);
+dev_t hakios_storage_root(const char *name);
+
+bool
+hakios_storage_is(const char *name)
+{
+	return strcmp(name, "sd0") == 0 || strcmp(name, "rvblk0") == 0;
+}
+
+dev_t
+hakios_storage_root(const char *name)
+{
+	return strcmp(name, "sd0") == 0 ? hakios_sdhci_root() : hakios_virtio_blk_root();
+}
+
 void
 hakios_drivers_init(void)
 {
