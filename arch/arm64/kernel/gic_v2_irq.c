@@ -42,8 +42,6 @@
 #if defined(HAKIOS_GIC_V2)
 
 #define GICD_CTLR               0x0000
-#define GICD_CTLR_ENABLE_G1NS   (1u << 1)
-#define GICD_CTLR_ARE_NS        (1u << 4)
 #define GICD_CTLR_RWP           (1u << 31)
 #define GICD_ISENABLER(n)       (0x0100 + 4 * (n))
 #define GICD_ICENABLER(n)       (0x0180 + 4 * (n))
@@ -76,6 +74,7 @@
 #define GIC_SGI_SIGNAL          0
 #define GIC_SGI_STOP            1
 #define GIC_INTID_VTIMER        27
+#define GIC_INTID_VTIMER_QCOM   20      /* where Qualcomm's older SoCs have it (MSM8976: PPI 4); nothing else's elsewhere */
 #define GIC_INTID_SPI_MIN       32
 #define GIC_INTID_SPURIOUS_MIN  1020
 #define GIC_INTID_SPURIOUS_MOST 1023
@@ -84,7 +83,11 @@
 
 static vm_offset_t gicd_base, gicc_base;
 static uint32_t gic_intid_most = 1019;
-static uint8_t gic_cpu_mask[MAX_CPUS]; /* CPU affinity byte from GICD_ITARGETSR banked at offset 0x800 */
+/*
+ * A GICv2 knows a processor by the number of its CPU interface, 0 to 7, not by its affinity: the bit each processor reads
+ * in its own banked GICD_ITARGETSR0. By cluster and core (gic_slot()): the two clusters of a big.LITTLE share Aff0.
+ */
+static uint8_t gic_cpu_mask[8];
 static bool gic_cpu_up[MAX_CPUS];
 
 #define GIC_IAR_TAKEN           (1ULL << 63)
@@ -141,17 +144,23 @@ gic_mask(uint32_t intid)
 	}
 }
 
+static inline uint32_t
+gic_slot(uint64_t mpidr)
+{
+	return (uint32_t)((mpidr >> 8 & 1) * 4 + (mpidr & 3));
+}
+
 /* GICv2: send SGI via GICD_SGIR register */
 static void
 gic_send_sgi(uint32_t phys_id, uint32_t sgi)
 {
-	uint8_t mask = gic_cpu_mask[phys_id & 0xff];
-	/* hakios-t813: a core not yet up has no recorded mask; wake it by its GIC CPU-interface number (cluster * 4 + core) */
+	uint32_t mask = gic_cpu_mask[gic_slot(phys_id)];
+
 	if (mask == 0) {
-		mask = (uint8_t)(1u << ((((phys_id >> 8) & 0xff) * 4 + (phys_id & 0xff)) & 7));
+		mask = 1u << gic_slot(phys_id);         /* (not up yet: the usual numbering) */
 	}
-	/* target_mask << 16 | sgi_id */
-	gic_write32(gicd_base + GICD_SGIR, (mask << 16) | sgi);
+	__builtin_arm_dsb(DSB_ISHST);           /* what the other processor is to see, before the interrupt */
+	gic_write32(gicd_base + GICD_SGIR, mask << 16 | sgi);
 }
 
 void
@@ -246,7 +255,7 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	config = gic_read32(gicd_base + GICD_ICFGR(intid / 16)) & ~(3u << (intid % 16 * 2));
 	gic_write32(gicd_base + GICD_ICFGR(intid / 16), config | (edge ? 2u : 0u) << (intid % 16 * 2));
 	/* Route to this CPU: write its mask byte to GICD_ITARGETSR */
-	gic_write32(gicd_base + GICD_ITARGETSR(intid), gic_cpu_mask[cpu_number()]);
+	*(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(intid)) = gic_cpu_mask[gic_slot(__builtin_arm_rsr64("MPIDR_EL1"))];
 	simple_unlock(&gic_spi_lock);
 	gic_distributor_settle();
 	gic_v3_spi_unmask(intid);
@@ -295,7 +304,7 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		}
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
-		if (intid == GIC_INTID_VTIMER) {
+		if (intid == GIC_INTID_VTIMER || intid == GIC_INTID_VTIMER_QCOM) {
 			getCpuDatap()->cpu_decrementer = -1;
 			rtclock_intr(TRUE);
 		} else if (intid == GIC_SGI_SIGNAL) {
@@ -363,6 +372,7 @@ void
 gic_v3_irq_sleep_enter(void)
 {
 	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
+	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER_QCOM)) = GIC_PRIORITY_SLEEP_TIMER;
 	gic_write32(gicc_base + GICC_PMR, GIC_PRIORITY_SLEEP_MASK);
 }
 
@@ -370,6 +380,7 @@ void
 gic_v3_irq_sleep_exit(void)
 {
 	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER_QCOM)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicc_base + GICC_PMR, 0xff);
 }
 
@@ -412,8 +423,8 @@ gic_v3_irq_cpu_init(void)
 
 			gic_intid_most = most < GIC_INTID_SPURIOUS_MIN - 1 ? most : GIC_INTID_SPURIOUS_MIN - 1;
 		}
-		/* Enable distributor: Group 1 NS, ARE */
-		gic_write32(gicd_base + GICD_CTLR, GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS);
+		/* both groups: seen from the non-secure side bit 0 is group 1's and the other is not there */
+		gic_write32(gicd_base + GICD_CTLR, 3);
 		gic_distributor_settle();
 	} else if (gic_cpu_up[cpu]) {
 		return;
@@ -423,16 +434,13 @@ gic_v3_irq_cpu_init(void)
 	 * Read our CPU identity from the distributor's banked ITARGETSR
 	 * at offset 0x800 (same byte for intid 0-31).
 	 */
-	if (gic_cpu_mask[cpu] == 0) {
-		uint8_t target = *(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(0));
-		gic_cpu_mask[cpu] = target;
-	}
+	gic_cpu_mask[gic_slot(__builtin_arm_rsr64("MPIDR_EL1"))] = *(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(0));
 
 	/*
 	 * SGIs/PPIs via distributor banked registers for this CPU.
 	 * Virtual timer PPI (27) + signal SGIs (0, 1) if SMP.
 	 */
-	uint32_t mine = 1u << GIC_INTID_VTIMER;
+	uint32_t mine = 1u << GIC_INTID_VTIMER | 1u << GIC_INTID_VTIMER_QCOM;
 	if (ml_get_cpu_count() > 1) {
 		uint32_t sgis = (1u << GIC_SGI_SIGNAL) | (1u << GIC_SGI_STOP);
 
@@ -445,6 +453,7 @@ gic_v3_irq_cpu_init(void)
 
 	/* PPIs: default priority, enabled */
 	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(GIC_INTID_VTIMER_QCOM)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicd_base + GICD_ISENABLER0, mine);
 
 	/* CPU interface: accept all priorities, no preemption, Group 1 on */
