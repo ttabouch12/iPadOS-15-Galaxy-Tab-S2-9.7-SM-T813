@@ -228,7 +228,7 @@ report(const uint8_t *objects)
 			uint32_t across = x;
 
 			x = 65535 - y;
-			y = across;
+			y = 65535 - across;     /* (the sensor counts from the other end: the user, finger at the bottom, touch at the top) */
 		}
 		if (!contact[id].down) {
 			if (trace && seen.downs < 40) {
