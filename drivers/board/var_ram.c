@@ -247,10 +247,14 @@ static void
 touch_library(vfs_context_t ctx)
 {
 	static char inject[] = TOUCH15 " backboardd";
-	char *whole = kalloc_data(TOUCH15_SIZE, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	char *whole = kalloc_data(TOUCH15_SIZE, Z_WAITOK | Z_ZERO);
 	unsigned from = 0;
 	int error;
 
+	if (whole == NULL) {
+		printf("var_ram: no memory for " TOUCH15 "\n");
+		return;
+	}
 	for (unsigned i = 0; i < sizeof(touch15_pieces) / sizeof(touch15_pieces[0]); i++) {
 		memcpy(whole + touch15_pieces[i].at, touch15_bytes + from, touch15_pieces[i].size);
 		from += touch15_pieces[i].size;
