@@ -155,6 +155,15 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
+@@ -75,7 +76,7 @@ extern const vm_size_t  ipc_kmsg_max_vm_space;
+ 
+ #if IPC_HAS_LEGACY_MACH_MSG_TRAP
+ #if DEVELOPMENT || DEBUG
+-static TUNABLE(bool, allow_legacy_mach_msg, "allow_legacy_mach_msg", false);
++TUNABLE(bool, allow_legacy_mach_msg, "allow_legacy_mach_msg", false);
+ #endif /* DEVELOPMENT || DEBUG */
+ #endif /* IPC_HAS_LEGACY_MACH_MSG_TRAP */
+ 
 @@ -122,6 +123,12 @@ ipc_policy_for_task(task_t task)
  		return policy | IPC_SPACE_POLICY_KERNEL;
  	}
@@ -369,6 +378,118 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -454,6 +454,97 @@ ipc_kobject_alloc_mig_error(void)
+  *	Conditions:
+  *		Nothing locked.
+  */
++/*
++ * hakios: boot-arg allow_legacy_mach_msg=1, a user space of before Darwin 24 (iPadOS 15). Two kernel calls kept their
++ * numbers and changed their messages since: the ports a task stashes for its children went as one array out of line, and
++ * go as three descriptors now. The old messages are answered here; any other goes on to its routine (false).
++ */
++extern bool allow_legacy_mach_msg;      /* osfmk/ipc/ipc_policy.c */
++#define LEGACY_MACH_PORTS_REGISTER      3403
++#define LEGACY_MACH_PORTS_LOOKUP        3404
++
++static bool
++hakios_legacy_kernel_call(ipc_kmsg_t request, ipc_kmsg_t *replyp)
++{
++	mach_msg_header_t *hdr = ikm_header(request);
++	mach_msg_kbase_t *base = mach_msg_header_to_kbase(hdr);
++	ipc_port_t ports[TASK_PORT_REGISTER_MAX] = { };
++	ipc_kmsg_t reply;
++	kern_return_t kr;
++	task_t task;
++
++	if (hdr->msgh_id == LEGACY_MACH_PORTS_REGISTER) {
++		mach_msg_ool_ports_descriptor_t *dsc;
++
++		if (!(hdr->msgh_bits & MACH_MSGH_BITS_COMPLEX) || base->msgb_dsc_count != 1 ||
++		    base->msgb_dsc_array[0].kdsc_header.type != MACH_MSG_OOL_PORTS_DESCRIPTOR) {
++			return false;
++		}
++		dsc = &base->msgb_dsc_array[0].kdsc_ool_ports;
++		task = convert_port_to_task(hdr->msgh_remote_port);
++		if (dsc->count > TASK_PORT_REGISTER_MAX || (dsc->count != 0 && dsc->disposition != MACH_MSG_TYPE_PORT_SEND)) {
++			kr = KERN_INVALID_ARGUMENT;
++		} else {
++			mach_port_array_t array = dsc->address;
++
++			for (uint32_t i = 0; i < dsc->count; i++) {
++				ports[i] = array[i].port;
++			}
++			kr = _kernelrpc_mach_ports_register3(task, ports[0], ports[1], ports[2]);
++			if (kr == KERN_SUCCESS && dsc->count != 0) {
++				mach_port_array_free(array, dsc->count);        /* (the rights in it are the task's now) */
++				dsc->address = NULL;
++				dsc->count = 0;
++			}
++		}
++		task_deallocate(task);
++		reply = ipc_kobject_alloc_mig_error();
++		ipc_kobject_init_reply(reply, request, kr);
++		*replyp = reply;
++		return true;
++	}
++
++	if (hdr->msgh_id == LEGACY_MACH_PORTS_LOOKUP) {
++		struct { NDR_record_t ndr; mach_msg_type_number_t count; } *data;
++		const mach_msg_size_t size = sizeof(mach_msg_kbase_t) + sizeof(mach_msg_kdescriptor_t) + sizeof(*data);
++
++		task = convert_port_to_task(hdr->msgh_remote_port);
++		kr = _kernelrpc_mach_ports_lookup3(task, &ports[0], &ports[1], &ports[2]);
++		task_deallocate(task);
++		if (kr != KERN_SUCCESS) {
++			reply = ipc_kobject_alloc_mig_error();
++			ipc_kobject_init_reply(reply, request, kr);
++		} else {
++			mach_port_array_t array = mach_port_array_alloc(TASK_PORT_REGISTER_MAX, Z_WAITOK | Z_NOFAIL);
++			mach_msg_ool_ports_descriptor_t *dsc;
++
++			for (uint32_t i = 0; i < TASK_PORT_REGISTER_MAX; i++) {
++				array[i].port = ports[i];
++			}
++			reply = ipc_kmsg_alloc(size, 0, 1, IPC_KMSG_ALLOC_KERNEL | IPC_KMSG_ALLOC_ZERO | IPC_KMSG_ALLOC_NOFAIL);
++			ipc_kobject_init_reply(reply, request, KERN_SUCCESS);
++			hdr = ikm_header(reply);
++			hdr->msgh_bits |= MACH_MSGH_BITS_COMPLEX;
++			hdr->msgh_size = size;
++			base = mach_msg_header_to_kbase(hdr);
++			base->msgb_dsc_count = 1;
++			dsc = &base->msgb_dsc_array[0].kdsc_ool_ports;
++			dsc->address = array;
++			dsc->count = TASK_PORT_REGISTER_MAX;
++			dsc->deallocate = FALSE;
++			dsc->copy = MACH_MSG_PHYSICAL_COPY;
++			dsc->disposition = MACH_MSG_TYPE_PORT_SEND;
++			dsc->type = MACH_MSG_OOL_PORTS_DESCRIPTOR;
++			data = ikm_udata(reply, 1, true);
++			data->ndr = NDR_record;
++			data->count = TASK_PORT_REGISTER_MAX;
++		}
++		*replyp = reply;
++		return true;
++	}
++	return false;
++}
++
+ static kern_return_t
+ ipc_kobject_server_internal(
+ 	__unused ipc_port_t port,
+@@ -480,6 +571,10 @@ ipc_kobject_server_internal(
+ 	/* Find corresponding mig_hash entry, if any */
+ 	ptr = find_mig_hash_entry(request_msgh_id);
+ 
++	if (allow_legacy_mach_msg && hakios_legacy_kernel_call(request, replyp)) {
++		return KERN_SUCCESS;
++	}
++
+ 	/* Get the reply_size. */
+ 	if (ptr == (mig_hash_t *)0) {
+ 		reply_size = sizeof(mig_reply_error_t);
 diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
 --- a/osfmk/kern/recount.c
 +++ b/osfmk/kern/recount.c
