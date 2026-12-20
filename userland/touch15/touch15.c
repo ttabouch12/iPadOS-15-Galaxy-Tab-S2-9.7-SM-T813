@@ -410,6 +410,62 @@ idle_timer_start(void)
 	say("hakios: SpringBoard: the screen dims and sleeps a day later\n");
 }
 
+/*
+ * In SpringBoard, as userland/src/inject26.c and inject_sb.c have it: this tablet is no Apple device, nothing can activate it
+ * and it has no network, so the setup assistant ends at "Connect to Mac or PC". Activated (2, at SBLockdownManager's _state),
+ * and never in need of the assistant (reason 0).
+ */
+static bool (*original_setup_reason)(void *self, void *selector, unsigned long reason);
+
+static void
+activated(void *self, __unused void *selector)
+{
+	*(int *)((char *)self + 8) = 2;
+}
+
+static bool
+not_bricked(__unused void *self, __unused void *selector)
+{
+	return false;
+}
+
+static bool
+no_setup(void *self, void *selector, unsigned long reason)
+{
+	if (reason != 0) {
+		say("hakios: SpringBoard wants the setup assistant (reason %lu): refused\n", reason);
+	}
+	return original_setup_reason(self, selector, 0);
+}
+
+static void *
+replace(const char *class_name, const char *selector, void *with)
+{
+	void *class = objc_getClass(class_name);
+	void *method = class ? class_getInstanceMethod(class, sel_registerName(selector)) : NULL;
+
+	if (method == NULL) {
+		say("hakios: SpringBoard: no -[%s %s]\n", class_name, selector);
+		return NULL;
+	}
+	return method_setImplementation(method, with);
+}
+
+static void
+setup_skip(void)
+{
+	void *class = objc_getClass("SBSetupManager");
+	void *method = class ? class_getInstanceMethod(class, sel_registerName("_setSetupRequiredReason:")) : NULL;
+
+	replace("SBLockdownManager", "_setupActivationState", (void *)activated);
+	replace("SBLockdownManager", "brickedDevice", (void *)not_bricked);
+	if (method != NULL) {
+		original_setup_reason = (bool (*)(void *, void *, unsigned long))method_getImplementation(method);
+		replace("SBSetupManager", "_setSetupRequiredReason:", (void *)no_setup);
+		say("hakios: SpringBoard: no setup assistant\n");
+	}
+}
+
 __attribute__((constructor))
 static void
 touch15_init(void)
@@ -421,5 +477,6 @@ touch15_init(void)
 		input_start();
 	} else if (name != NULL && strcmp(name, "SpringBoard") == 0) {
 		idle_timer_start();
+		setup_skip();
 	}
 }
