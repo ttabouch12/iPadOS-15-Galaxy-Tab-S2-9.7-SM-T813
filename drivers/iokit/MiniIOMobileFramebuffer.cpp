@@ -80,6 +80,7 @@ enum {
 #define SWAP_DEST(layer)        (0xc4 + 16 * (layer))   /* x, y, width, height on the display */
 #define SWAP_LAYERS_SET         0x104                   /* bit per layer given in this swap */
 #define SWAP_LAYERS_CLEARED     0x108
+#define SWAP15_SIZE             0x318                   /* Darwin 21's: shorter, these fields where they are above */
 #define SWAP26_SIZE             0x588                   /* Darwin 26's request ... */
 #define SWAP26_SHIFT            0x48                    /* ... with these fields that much further on */
 #define SWAP_LAYERS             4
@@ -3161,6 +3162,13 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		return kIOReturnSuccess;
 
 	case kFBMethodSwapEnd:
+		if (args->structureInput != NULL && args->structureInputSize == SWAP15_SIZE) {
+			uint8_t whole[SWAP_SIZE] = { };
+
+			memcpy(whole, args->structureInput, SWAP15_SIZE);
+			fOwner->present(whole);
+			return kIOReturnSuccess;
+		}
 		if (args->structureInput == NULL || args->structureInputSize < SWAP_SIZE) {
 			IOLog("MiniIOMobileFramebuffer: swap request of %u bytes, expected %u\n", args->structureInputSize, SWAP_SIZE);
 			return kIOReturnBadArgument;
