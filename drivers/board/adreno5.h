@@ -283,5 +283,16 @@ a5_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 	ring(0);
 	ring(gpu_fence);
 	ring_send();
+	/* (in the log's end too, whatever of it is kept: that the core draws, and how long it works) */
+	if (gpu_fence <= 4 || gpu_fence % 256 == 0) {
+		static uint64_t ticks;
+		static uint32_t count;
+
+		printf("adreno5: %u submissions, the core has done %u; %llu us each lately\n", gpu_fence,
+		    *(volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT),
+		    gpu_timed_count > count ? (gpu_ticks - ticks) * 10 / 192 / (gpu_timed_count - count) : 0);
+		ticks = gpu_ticks;
+		count = gpu_timed_count;
+	}
 	return gpu_fence;
 }
