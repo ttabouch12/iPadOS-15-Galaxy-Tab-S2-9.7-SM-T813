@@ -40,7 +40,7 @@ extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
 extern volatile uint32_t kick_frames, kick_frames_limit;
-#define AUTO_RETURN_S	240	/* an XNU run ends with the refresher core rebooting into TWRP */
+#define AUTO_RETURN_S	900	/* an XNU run ends with the refresher core rebooting into TWRP */
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
