@@ -240,6 +240,8 @@ put(const char *path, enum vtype type, uint32_t mode, uint32_t uid, uint32_t gid
 	return error;
 }
 
+extern int kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+
 /* what gives backboardd the touch screen (userland/touch15), put there and named to the kernel's exec (kern.exec_inject) */
 static void
 touch_library(vfs_context_t ctx)
