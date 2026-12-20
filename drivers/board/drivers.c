@@ -70,6 +70,7 @@ touch_controller_init(void)
  * The root on a disk of one of the drivers here: boot-arg rd=emmc0, rd=sd0 or rd=rvblk0 (iokit/bsddev/IOKitBSDInit.cpp asks, before
  * hakios_drivers_init()). The driver is started now, and waited for.
  */
+void hakios_var_ram_init(void);         /* board/var_ram.c */
 bool hakios_storage_is(const char *name);
 dev_t hakios_storage_root(const char *name);
 
@@ -190,4 +191,5 @@ hakios_drivers_init(void)
 		hakios_apfs_check_init();  /* mounts and walks /dev/rvblk0 once userland has /private/var up */
 	}
 #endif
+	hakios_var_ram_init();          /* boot-arg var_ram=1: /private/var in memory */
 }

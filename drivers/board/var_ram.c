@@ -1,0 +1,285 @@
+/*
+ * Boot-arg var_ram=1: /private/var in memory (bsd/miscfs/ramfs), for a Darwin whose root is read only and that has no
+ * data volume yet (iPadOS 15.8.8 on the Galaxy Tab S2). Before the first process starts, the template of it that the
+ * system volume carries is read, a memory filesystem mounted over it, and the template written there again: directories,
+ * files, links, with their owners and modes; but not the staged applications and assets (300 MB). Then what a restore and
+ * a first start leave on an iPad, and daemons wait for (darwin/tools/mkvarskel.py, darwin/userland/root26-darwin.sh).
+ *
+ * Everything written there is lost at the run's end. A data volume on the eMMC (fs/apfs/apfs_rw.c) is to take its place.
+ */
+#include <kern/kalloc.h>
+#include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
+#include <sys/dirent.h>
+#include <sys/fcntl.h>
+#include <sys/kauth.h>
+#include <sys/mount_internal.h>
+#include <sys/namei.h>
+#include <sys/stat.h>
+#include <sys/systm.h>
+#include <sys/uio.h>
+#include <sys/uio_internal.h>
+#include <sys/vnode_internal.h>
+
+#include "kernel.h"
+
+#define VAR                     "/private/var"
+#define FILE_MOST               (4u * 1024 * 1024)
+#define DIR_BUFFER              (16u * 1024)
+
+struct entry {
+	struct entry *next;
+	enum vtype type;
+	uint32_t mode, uid, gid;
+	char *data;                     /* a file's contents, a link's target */
+	uint32_t size, data_room;
+	char path[MAXPATHLEN];
+};
+
+static const char *const left_out[] = { VAR "/staged_system_apps", VAR "/MobileAsset", VAR "/dirs_cleaner" };
+
+#define PLIST(body)     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " \
+	"\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>" body "</dict></plist>\n"
+/* usermanagerd ends without a manifest of personas, and runningboardd, backboardd and SpringBoard wait for it */
+#define PERSONAS        PLIST("<key>UsePersonaManifestVersion</key><integer>1</integer><key>UsePersonaGenerationID</key>" \
+	"<integer>1</integer><key>UserPersonaDictionary</key><dict/>")
+/* no migration from an earlier version: this is the one that ran last */
+#define MIGRATION       PLIST("<key>LastSystemVersion</key><string>19H422</string><key>DMLastMigrationResults</key><dict>" \
+	"<key>success</key><true/><key>buildVersion</key><string>19H422</string></dict>")
+
+static const struct { const char *path; uint32_t mode, id; const char *text; } made[] = {
+	{ VAR "/log", 0755, 0, NULL }, { VAR "/run", 0755, 0, NULL }, { VAR "/tmp", 01777, 0, NULL },
+	{ VAR "/log/com.apple.xpc.launchd", 0755, 0, NULL }, { VAR "/db", 0755, 0, NULL },
+	{ VAR "/db/uuidtext", 0755, 272, NULL }, { VAR "/db/diagnostics", 0755, 272, NULL },
+	{ VAR "/db/diagnostics/timesync", 0755, 272, NULL }, { VAR "/db/timezone", 0755, 0, NULL },
+	{ VAR "/containers", 0755, 0, NULL }, { VAR "/containers/Data", 0755, 0, NULL },
+	{ VAR "/containers/Shared", 0755, 0, NULL }, { VAR "/containers/Bundle", 0755, 0, NULL },
+	{ VAR "/preferences", 0755, 0, NULL },
+	{ VAR "/mobile", 0755, 501, NULL }, { VAR "/mobile/Containers", 0755, 501, NULL },
+	{ VAR "/mobile/Containers/Data", 0755, 501, NULL }, { VAR "/mobile/Containers/Shared", 0755, 501, NULL },
+	{ VAR "/mobile/Library", 0755, 501, NULL }, { VAR "/mobile/Library/Caches", 0755, 501, NULL },
+	{ VAR "/mobile/Library/Preferences", 0755, 501, NULL }, { VAR "/mobile/Library/Logs", 0755, 501, NULL },
+	{ VAR "/root", 0750, 0, NULL }, { VAR "/root/Library", 0700, 0, NULL }, { VAR "/root/Library/Caches", 0700, 0, NULL },
+	{ VAR "/root/Library/Preferences", 0700, 0, NULL }, { VAR "/root/Library/Logs", 0700, 0, NULL },
+	{ VAR "/keybags", 0700, 0, NULL }, { VAR "/keybags/persona.kb", 0600, 0, PERSONAS },
+	{ VAR "/mobile/Library/Preferences/com.apple.migration.plist", 0600, 501, MIGRATION },
+};
+
+static struct entry *first, *last;
+static unsigned counted, failures;
+
+static void
+note(const char *what, const char *path, int error)
+{
+	if (failures++ < 10) {
+		printf("var_ram: %s: %s: error %d\n", path, what, error);
+	}
+}
+
+/* one name of the template remembered: what it is, and what is in it */
+static void
+take(const char *dir, const char *name, vfs_context_t ctx)
+{
+	struct entry *e = kalloc_type(struct entry, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	struct vnode_attr va;
+	vnode_t vp = NULLVP;
+	int error;
+
+	snprintf(e->path, sizeof(e->path), "%s/%s", dir, name);
+	for (unsigned i = 0; i < sizeof(left_out) / sizeof(left_out[0]); i++) {
+		if (strcmp(e->path, left_out[i]) == 0) {
+			goto drop;
+		}
+	}
+	error = vnode_lookup(e->path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
+	if (error) {
+		note("not found again", e->path, error);
+		goto drop;
+	}
+	VATTR_INIT(&va);
+	VATTR_WANTED(&va, va_mode);
+	VATTR_WANTED(&va, va_uid);
+	VATTR_WANTED(&va, va_gid);
+	VATTR_WANTED(&va, va_data_size);
+	error = vnode_getattr(vp, &va, ctx);
+	e->type = vnode_vtype(vp);
+	if (error == 0 && (e->type == VREG || e->type == VLNK)) {
+		e->data_room = e->type == VLNK ? MAXPATHLEN : (uint32_t)MIN(va.va_data_size, FILE_MOST) + 1;
+		e->data = kalloc_data(e->data_room, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+		if (e->type == VREG) {
+			int left = 0;
+
+			e->size = e->data_room - 1;
+			error = e->size == 0 ? 0 : vn_rdwr(UIO_READ, vp, e->data, (int)e->size, 0, UIO_SYSSPACE, 0,
+			    vfs_context_ucred(ctx), &left, vfs_context_proc(ctx));
+			e->size -= (uint32_t)left;
+		} else {
+			char buffer[UIO_SIZEOF(1)];
+			uio_t uio = uio_createwithbuffer(1, 0, UIO_SYSSPACE, UIO_READ, buffer, sizeof(buffer));
+
+			uio_addiov(uio, CAST_USER_ADDR_T(e->data), MAXPATHLEN - 1);
+			error = VNOP_READLINK(vp, uio, ctx);
+		}
+	}
+	vnode_put(vp);
+	if (error || (e->type != VDIR && e->type != VREG && e->type != VLNK)) {
+		note("not read", e->path, error);
+		goto drop;
+	}
+	e->mode = va.va_mode & 07777;
+	e->uid = va.va_uid;
+	e->gid = va.va_gid;
+	*(last != NULL ? &last->next : &first) = e;
+	last = e;
+	counted++;
+	return;
+drop:
+	if (e->data != NULL) {
+		kfree_data(e->data, e->data_room);
+	}
+	kfree_type(struct entry, e);
+}
+
+static void
+take_directory(const char *path, vfs_context_t ctx)
+{
+	char *buffer = kalloc_data(DIR_BUFFER, Z_WAITOK | Z_NOFAIL);
+	vnode_t vp = NULLVP;
+	off_t offset = 0;
+	int error = vnode_lookup(path, 0, &vp, ctx), eof = 0;
+
+	while (error == 0 && !eof) {
+		char room[UIO_SIZEOF(1)];
+		uio_t uio = uio_createwithbuffer(1, offset, UIO_SYSSPACE, UIO_READ, room, sizeof(room));
+		int items = 0;
+		size_t got;
+
+		uio_addiov(uio, CAST_USER_ADDR_T(buffer), DIR_BUFFER);
+		error = VNOP_READDIR(vp, uio, 0, &eof, &items, ctx);
+		got = DIR_BUFFER - (size_t)uio_resid(uio);
+		offset = uio_offset(uio);
+		if (error || got == 0) {
+			break;
+		}
+		for (size_t at = 0; at + 8 < got;) {
+			struct dirent *d = (struct dirent *)(void *)(buffer + at);
+
+			if (d->d_reclen == 0 || at + d->d_reclen > got) {
+				break;
+			}
+			at += d->d_reclen;
+			if (d->d_namlen != 0 && strcmp(d->d_name, ".") != 0 && strcmp(d->d_name, "..") != 0) {
+				take(path, d->d_name, ctx);
+			}
+		}
+	}
+	if (vp != NULLVP) {
+		vnode_put(vp);
+	}
+	if (error) {
+		note("directory not read", path, error);
+	}
+	kfree_data(buffer, DIR_BUFFER);
+}
+
+static int
+put(const char *path, enum vtype type, uint32_t mode, uint32_t uid, uint32_t gid, const char *data, uint32_t size,
+    vfs_context_t ctx)
+{
+	char *parent = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL), *leaf;
+	struct componentname cn = { };
+	struct vnode_attr va;
+	vnode_t dvp = NULLVP, vp = NULLVP;
+	int error;
+
+	strlcpy(parent, path, MAXPATHLEN);
+	leaf = strrchr(parent, '/');
+	*leaf++ = '\0';
+	error = vnode_lookup(parent, 0, &dvp, ctx);
+	if (error == 0) {
+		cn.cn_nameiop = CREATE;
+		cn.cn_flags = ISLASTCN;
+		cn.cn_context = ctx;
+		cn.cn_pnbuf = cn.cn_nameptr = leaf;
+		cn.cn_namelen = (int)strlen(leaf);
+		cn.cn_pnlen = cn.cn_namelen + 1;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_type, type);
+		VATTR_SET(&va, va_mode, (mode_t)mode);
+		VATTR_SET(&va, va_uid, uid);
+		VATTR_SET(&va, va_gid, gid);
+		error = type == VDIR ? VNOP_MKDIR(dvp, &vp, &cn, &va, ctx) :
+		    type == VLNK ? VNOP_SYMLINK(dvp, &vp, &cn, &va, __DECONST(char *, data), ctx) :
+		    VNOP_CREATE(dvp, &vp, &cn, &va, ctx);
+	}
+	if (error == 0 && type == VREG && size != 0) {
+		error = vn_rdwr(UIO_WRITE, vp, __DECONST(char *, data), (int)size, 0, UIO_SYSSPACE, 0, vfs_context_ucred(ctx), NULL,
+		    vfs_context_proc(ctx));
+	}
+	if (error == 0 && vp != NULLVP) {
+		/* (whoever made it: the owner it is to have) */
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_uid, uid);
+		VATTR_SET(&va, va_gid, gid);
+		if (type != VLNK) {
+			VATTR_SET(&va, va_mode, (mode_t)mode);
+		}
+		(void)vnode_setattr(vp, &va, ctx);
+	}
+	if (vp != NULLVP) {
+		vnode_put(vp);
+	}
+	if (dvp != NULLVP) {
+		vnode_put(dvp);
+	}
+	kfree_data(parent, MAXPATHLEN);
+	return error;
+}
+
+void hakios_var_ram_init(void);
+
+void
+hakios_var_ram_init(void)
+{
+	vfs_context_t ctx = vfs_context_kernel();
+	uint32_t enabled = 0;
+	int error;
+
+	if (!PE_parse_boot_argn("var_ram", &enabled, sizeof(enabled)) || enabled != 1) {
+		return;
+	}
+	take_directory(VAR, ctx);
+	for (struct entry *e = first; e != NULL; e = e->next) {
+		if (e->type == VDIR) {
+			take_directory(e->path, ctx);           /* (what it finds goes to the list's end, and has its turn) */
+		}
+	}
+	error = kernel_mount("ramfs", NULLVP, NULLVP, VAR, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+	if (error) {
+		printf("var_ram: the memory filesystem is not mounted: error %d\n", error);
+	}
+	for (struct entry *e = first, *next; e != NULL; e = next) {
+		next = e->next;
+		if (error == 0) {
+			int wrong = put(e->path, e->type, e->mode, e->uid, e->gid, e->data, e->size, ctx);
+
+			if (wrong) {
+				note("not made", e->path, wrong);
+			}
+		}
+		if (e->data != NULL) {
+			kfree_data(e->data, e->data_room);
+		}
+		kfree_type(struct entry, e);
+	}
+	first = last = NULL;
+	for (unsigned i = 0; error == 0 && i < sizeof(made) / sizeof(made[0]); i++) {
+		int wrong = put(made[i].path, made[i].text != NULL ? VREG : VDIR, made[i].mode, made[i].id, made[i].id, made[i].text,
+		    made[i].text != NULL ? (uint32_t)strlen(made[i].text) : 0, ctx);
+
+		if (wrong && wrong != EEXIST) {
+			note("not made", made[i].path, wrong);
+		}
+	}
+	printf("var_ram: " VAR " in memory: %u names of the template, %u failures\n", counted, failures);
+}
