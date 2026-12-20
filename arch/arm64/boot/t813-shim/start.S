@@ -78,6 +78,14 @@ kick_entry:
 	ldr	w2, [x6]
 	add	w2, w2, #1
 	str	w2, [x6]
+	ldr	w7, [x6, #4]			/* kick_frames_limit: 0 = forever */
+	cbz	w7, 3f
+	cmp	w2, w7
+	b.lo	3f
+	ldr	x1, =kick_stack_top
+	mov	sp, x1
+	bl	kick_return			/* the run is over: back to TWRP (does not return) */
+3:
 	mrs	x4, cntpct_el0
 	ldr	x3, =320000			/* 16.67 ms at 19.2 MHz */
 	add	x3, x4, x3
@@ -91,7 +99,10 @@ kick_entry:
 	.balign	8
 	.global	kick_frames
 kick_frames:
-	.long	0, 0
+	.long	0
+	.global	kick_frames_limit
+kick_frames_limit:
+	.long	0
 
 	.bss
 	.balign	16
@@ -100,3 +111,5 @@ kick_frames:
 stack_top:
 	.space	0x4000
 exc_stack_top:
+	.space	0x4000
+kick_stack_top:

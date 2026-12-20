@@ -39,7 +39,8 @@
 extern char _start[], _image_end[];
 extern const uint8_t loader_efi[], loader_efi_end[], payload_bin[], payload_bin_end[];
 extern void kick_entry(void);
-extern volatile uint32_t kick_frames;
+extern volatile uint32_t kick_frames, kick_frames_limit;
+#define AUTO_RETURN_S	75	/* an XNU run ends with the refresher core rebooting into TWRP */
 
 /* ------------------------------------------------------------------ basics */
 void *memcpy(void *d, const void *s, size_t n)
@@ -104,6 +105,29 @@ static uint64_t smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
 	return x0;
 }
 
+/* ------------------------------------------------------------------ RAM console: read back in TWRP after a warm reset */
+/* ramoops@40400000 (1 MB): one 256 KB dmesg record, then the console zone, ftrace, pmsg. A persistent_ram_buffer
+ * header ("DBGC", start, size) and the text; after a warm reset TWRP's kernel shows it as
+ * /sys/fs/pstore/console-ramoops-0. */
+#define RAMLOG_BASE	0x40440000UL
+#define RAMLOG_CAP	(0x40000 - 12)
+static void ramlog_init(void)
+{
+	w32(RAMLOG_BASE, 0x43474244);
+	w32(RAMLOG_BASE + 4, 0);
+	w32(RAMLOG_BASE + 8, 0);
+}
+static void ramlog_putc(uint32_t ch)
+{
+	uint32_t at = r32(RAMLOG_BASE + 4), size = r32(RAMLOG_BASE + 8);
+	if (at >= RAMLOG_CAP)
+		at = 0;
+	*(volatile uint8_t *)(RAMLOG_BASE + 12 + at) = (uint8_t)(ch < 128 ? ch : '?');
+	w32(RAMLOG_BASE + 4, at + 1 == RAMLOG_CAP ? 0 : at + 1);
+	if (size < RAMLOG_CAP)
+		w32(RAMLOG_BASE + 8, size + 1);
+}
+
 /* ------------------------------------------------------------------ framebuffer console (landscape, 16x16 cells) */
 #define CELL	16
 #define COLS	(FB_W / CELL)
@@ -123,6 +147,8 @@ static void fb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t c)
 
 static void con_putc(uint32_t ch)
 {
+	if (ch != '\r' && ch != '\t')
+		ramlog_putc(ch);
 	if (ch == '\r') {
 		con_col = 0;
 		return;
@@ -190,12 +216,19 @@ static void note(const char *s)
 	con_fg = fg;
 }
 
+static int auto_return_ok;
+static void reboot_to_twrp(void);
+
 static void stop(const char *why)
 {
 	con_fg = 0x00ff5050;
 	con_puts("t813 shim: stopped: ");
 	con_puts(why);
 	con_putc('\n');
+	if (auto_return_ok) {
+		delay_us(8000000);
+		reboot_to_twrp();
+	}
 	for (;;)
 		__asm__ volatile("wfi");
 }
@@ -216,6 +249,91 @@ void exception_report(uint64_t n, uint64_t esr, uint64_t elr, uint64_t far, uint
 	con_putc('\n');
 	for (;;)
 		__asm__ volatile("wfi");
+}
+
+/* ------------------------------------------------------------------ back to TWRP by itself */
+/* What Linux's msm-poweroff does for "reboot recovery": 0x77665502 in IMEM's restart reason, which LK reads; IMEM
+ * survives only a warm reset, so the PMIC's PS_HOLD reset is set to warm first (qpnp_pon_reset_config, over SPMI). */
+#define IMEM_RESTART_REASON	0x0860065cUL
+#define RECOVERY_MAGIC		0x77665502
+#define SPMI_CORE		0x0200f000UL	/* qcom,spmi-pmic-arb v2: "core", "chnls", "obsrvr"; EE 0 */
+#define SPMI_CHNLS		0x02400000UL
+#define SPMI_OBSRVR		0x02c00000UL
+static int auto_return_ok;			/* 0 when LK ignored the magic last time: never loop */
+
+static int spmi_chnl(unsigned sid, unsigned periph)
+{
+	unsigned ppid = (sid & 0xf) << 8 | (periph & 0xff);
+	for (int c = 0; c < 512; c++)			/* PMIC_ARB_REG_CHNL(c): channel -> SID and peripheral */
+		if (((r32(SPMI_CORE + 0x800 + 4 * (uint64_t)c) >> 8) & 0xfff) == ppid)
+			return c;
+	return -1;
+}
+static int spmi_wait(uintptr_t chan)
+{
+	for (int i = 0; i < 100000; i++) {
+		uint32_t s = r32(chan + 0x08);		/* STATUS: DONE, FAILURE, DENIED, DROPPED */
+		if (s & 1)
+			return (s & 0xe) ? -(int)s : 0;
+		delay_us(1);
+	}
+	return -100;
+}
+static int spmi_read(unsigned sid, unsigned addr, uint8_t *v)
+{
+	int c = spmi_chnl(sid, addr >> 8);
+	if (c < 0)
+		return -200;
+	uintptr_t chan = SPMI_OBSRVR + 0x8000UL * (uint64_t)c;
+	w32(chan + 0x00, 1u << 27 | (addr & 0xff) << 4);	/* EXT_READL, one byte */
+	int rc = spmi_wait(chan);
+	if (rc == 0)
+		*v = (uint8_t)r32(chan + 0x18);
+	return rc;
+}
+static int spmi_write(unsigned sid, unsigned addr, uint8_t v)
+{
+	int c = spmi_chnl(sid, addr >> 8);
+	if (c < 0)
+		return -200;
+	uintptr_t chan = SPMI_CHNLS + 0x8000UL * (uint64_t)c;
+	w32(chan + 0x10, v);					/* WDATA0 */
+	w32(chan + 0x00, 0u << 27 | (addr & 0xff) << 4);	/* EXT_WRITEL, one byte */
+	return spmi_wait(chan);
+}
+static int pon_warm_reset(void)				/* PM8950 (SID 0) PON at 0x800 */
+{
+	uint8_t rev2, v;
+	int rc = spmi_read(0, 0x801, &rev2);		/* REVISION2 */
+	if (rc)
+		return rc;
+	unsigned en = rev2 == 0x00 ? 0x85a : 0x85b;	/* PON_REV2_VALUE: reset enable in PS_HOLD_RST_CTL, else CTL2 */
+	if ((rc = spmi_read(0, en, &v)) || (rc = spmi_write(0, en, v & ~0x80)))
+		return rc;
+	delay_us(500);					/* 10 sleep clocks, with margin */
+	if ((rc = spmi_read(0, 0x85a, &v)) || (rc = spmi_write(0, 0x85a, (v & ~0x0f) | 0x01)))	/* WARM_RESET */
+		return rc;
+	if ((rc = spmi_read(0, en, &v)) || (rc = spmi_write(0, en, v | 0x80)))
+		return rc;
+	return 0;
+}
+static void reboot_to_twrp(void)
+{
+	note("t813 shim: rebooting into TWRP (restart reason 0x77665502, PMIC warm reset, PS_HOLD)");
+	w32(IMEM_RESTART_REASON, RECOVERY_MAGIC);
+	say("  PMIC warm reset set: ", (uint64_t)(int64_t)pon_warm_reset());
+	delay_us(200000);
+	__asm__ volatile("dsb sy");
+	w32(PS_HOLD, 0);
+	for (;;)
+		__asm__ volatile("wfi");
+}
+
+/* on the refresher core, when its frame limit (kick_frames[1]) is reached: the run is over, back to TWRP */
+void kick_return(void)
+{
+	note("t813 shim: run time is up");
+	reboot_to_twrp();
 }
 
 /* ------------------------------------------------------------------ display */
@@ -568,9 +686,302 @@ static efi_entry_fn pe_load(const uint8_t *img, uint64_t size, uint8_t *dest)
 	return (efi_entry_fn)(dest + entry);
 }
 
+
+/* ------------------------------------------------------------------ touch probe: Synaptics RMI4 on I2C done by hand */
+#define TOUCH_PROBE	1
+#define TLMM		0x01000000UL
+#define GPIO_CFG(n)	(TLMM + (uint64_t)(n) * 0x1000)	/* [1:0] pull (3 up), [5:2] function (0 GPIO), [8:6] drive, [9] OE */
+#define GPIO_IO(n)	(TLMM + (uint64_t)(n) * 0x1000 + 4)	/* [0] in, [1] out */
+#define TS_VDD_EN	69		/* synaptics,vdd_en */
+#define TS_IRQ		65		/* synaptics,irq_gpio, active low */
+#define TS_IO_EN	21		/* synaptics,io_en: the controller's I/O supply */
+#define TS_ADDR		0x20
+#define I2C_HALF	5		/* us: about 100 kHz */
+static int pin_sda = 110, pin_scl = 111;	/* pmx_i2c_7 (BLSP2 QUP2): gpio110, gpio111 */
+
+static void pin_release(int n) { w32(GPIO_CFG(n), 0x3 | (2 << 6)); }	/* input with pull-up: the line goes high */
+static void pin_low(int n) { w32(GPIO_IO(n), 0); w32(GPIO_CFG(n), 0x3 | (2 << 6) | (1 << 9)); }
+static int pin_get(int n) { return r32(GPIO_IO(n)) & 1; }
+static void scl_high(void)
+{
+	pin_release(pin_scl);
+	for (int i = 0; i < 2000 && !pin_get(pin_scl); i++)	/* clock stretching */
+		delay_us(1);
+	delay_us(I2C_HALF);
+}
+static void i2c_start(void)
+{
+	pin_release(pin_sda);
+	scl_high();
+	pin_low(pin_sda);
+	delay_us(I2C_HALF);
+	pin_low(pin_scl);
+	delay_us(I2C_HALF);
+}
+static void i2c_stop(void)
+{
+	pin_low(pin_sda);
+	delay_us(I2C_HALF);
+	scl_high();
+	pin_release(pin_sda);
+	delay_us(I2C_HALF);
+}
+static int i2c_wbyte(uint8_t b)			/* 1: acknowledged */
+{
+	for (int i = 7; i >= 0; i--) {
+		if (b >> i & 1)
+			pin_release(pin_sda);
+		else
+			pin_low(pin_sda);
+		delay_us(I2C_HALF);
+		scl_high();
+		pin_low(pin_scl);
+	}
+	pin_release(pin_sda);
+	delay_us(I2C_HALF);
+	scl_high();
+	int nack = pin_get(pin_sda);
+	pin_low(pin_scl);
+	delay_us(I2C_HALF);
+	return !nack;
+}
+static uint8_t i2c_rbyte(int ack)
+{
+	uint8_t b = 0;
+	pin_release(pin_sda);
+	for (int i = 0; i < 8; i++) {
+		delay_us(I2C_HALF);
+		scl_high();
+		b = (uint8_t)(b << 1 | pin_get(pin_sda));
+		pin_low(pin_scl);
+	}
+	if (ack)
+		pin_low(pin_sda);
+	delay_us(I2C_HALF);
+	scl_high();
+	pin_low(pin_scl);
+	pin_release(pin_sda);
+	delay_us(I2C_HALF);
+	return b;
+}
+static int i2c_read(uint8_t addr, uint8_t reg, uint8_t *buf, int n)
+{
+	i2c_start();
+	if (!i2c_wbyte((uint8_t)(addr << 1)) || !i2c_wbyte(reg)) {
+		i2c_stop();
+		return -1;
+	}
+	i2c_start();
+	if (!i2c_wbyte((uint8_t)(addr << 1 | 1))) {
+		i2c_stop();
+		return -1;
+	}
+	for (int i = 0; i < n; i++)
+		buf[i] = i2c_rbyte(i < n - 1);
+	i2c_stop();
+	return 0;
+}
+static int i2c_write(uint8_t addr, uint8_t reg, uint8_t v)
+{
+	i2c_start();
+	int ok = i2c_wbyte((uint8_t)(addr << 1)) && i2c_wbyte(reg) && i2c_wbyte(v);
+	i2c_stop();
+	return ok ? 0 : -1;
+}
+static int i2c_probe(uint8_t addr)
+{
+	i2c_start();
+	int ok = i2c_wbyte((uint8_t)(addr << 1));
+	i2c_stop();
+	return ok;
+}
+static void con_byte(uint8_t b)
+{
+	con_putc("0123456789abcdef"[b >> 4]);
+	con_putc("0123456789abcdef"[b & 15]);
+}
+
+static void pin_show(const char *what, int n)
+{
+	con_puts("    ");
+	con_puts(what);
+	con_puts(" gpio");
+	con_byte((uint8_t)n);
+	con_puts("(hex) cfg ");
+	con_hex(r32(GPIO_CFG(n)));
+	con_puts(" io ");
+	con_hex(r32(GPIO_IO(n)));
+	con_putc('\n');
+}
+
+static void touch_probe(void)
+{
+	con_fg = SHIM_COLOR;
+	con_puts("touch probe v3 (vdd_en 69 + io_en 21): raw TLMM state (cfg: [1:0] pull 3=up, [5:2] function 0=GPIO, [9] output on; io: [0] in, [1] out)\n");
+	pin_show("as LK left it: sda", 110);
+	pin_show("scl", 111);
+	pin_show("vdd_en", TS_VDD_EN);
+	pin_show("irq", TS_IRQ);
+	/* power on as Samsung's synaptics_power_ctrl() does: vdd_en, 500 us, io_en (the controller's I/O rail: without it
+	 * its pins clamp SDA, SCL and the interrupt line low), then SYNAPTICS_POWER_MARGIN_TIME (150 ms) before the bus */
+	pin_show("io_en", TS_IO_EN);
+	w32(GPIO_IO(TS_VDD_EN), 2);
+	w32(GPIO_CFG(TS_VDD_EN), (2 << 6) | (1 << 9));		/* output, 1 */
+	delay_us(500);
+	w32(GPIO_IO(TS_IO_EN), 2);
+	w32(GPIO_CFG(TS_IO_EN), (2 << 6) | (1 << 9));		/* output, 1 */
+	w32(GPIO_CFG(TS_IRQ), 0x3 | (2 << 6));			/* input, pull-up */
+	pin_release(110);
+	pin_release(111);
+	delay_us(200000);
+	pin_show("vdd_en driven 1", TS_VDD_EN);
+	pin_show("io_en driven 1", TS_IO_EN);
+	pin_show("200 ms after power on: sda", 110);
+	pin_show("scl", 111);
+	pin_show("irq", TS_IRQ);
+	pin_low(110);
+	delay_us(100);
+	pin_show("sda driven 0", 110);
+	pin_release(110);
+	delay_us(100);
+	pin_show("sda released", 110);
+	int found = 0;
+	for (int order = 0; order < 2 && !found; order++) {
+		pin_sda = order ? 111 : 110;
+		pin_scl = order ? 110 : 111;
+		pin_release(pin_sda);
+		pin_release(pin_scl);
+		delay_us(100);
+		for (int i = 0; i < 9; i++) {			/* clock out a controller stuck in a byte */
+			pin_low(pin_scl);
+			delay_us(I2C_HALF);
+			scl_high();
+		}
+		i2c_stop();
+		con_puts("  sda gpio");
+		con_byte((uint8_t)pin_sda);
+		con_puts("(hex) scl gpio");
+		con_byte((uint8_t)pin_scl);
+		con_puts(" lines ");
+		con_putc('0' + pin_get(pin_sda));
+		con_putc('0' + pin_get(pin_scl));
+		if (!pin_get(pin_sda) || !pin_get(pin_scl)) {
+			con_puts(": a line is held low, no scan\n");
+			continue;
+		}
+		con_puts(": answers at");
+		for (int a = 0x08; a < 0x78; a++)
+			if (i2c_probe((uint8_t)a)) {
+				con_puts(" ");
+				con_byte((uint8_t)a);
+				if (a == TS_ADDR)
+					found = 1;
+			}
+		con_putc('\n');
+	}
+	if (!found) {
+		con_puts("  no controller at 0x20\n");
+		con_fg = 0x00ffffff;
+		return;
+	}
+	int f01_page = 0, f12_page = -1, f11_page = -1;
+	uint8_t f01_data = 0, f01_query = 0, f12_data = 0, f11_data = 0;
+	for (int page = 0; page < 4; page++) {
+		i2c_write(TS_ADDR, 0xff, (uint8_t)page);
+		for (int at = 0xe9; at >= 0x0a; at -= 6) {
+			uint8_t e[6];
+			if (i2c_read(TS_ADDR, (uint8_t)at, e, 6) != 0 || e[5] == 0 || e[5] == 0xff)
+				break;
+			con_puts("  F");
+			con_byte(e[5]);
+			con_puts(" page ");
+			con_byte((uint8_t)page);
+			con_puts(" query ");
+			con_byte(e[0]);
+			con_puts(" command ");
+			con_byte(e[1]);
+			con_puts(" control ");
+			con_byte(e[2]);
+			con_puts(" data ");
+			con_byte(e[3]);
+			con_puts(" interrupts ");
+			con_byte(e[4] & 7);
+			con_putc('\n');
+			if (e[5] == 0x01) {
+				f01_page = page;
+				f01_data = e[3];
+				f01_query = e[0];
+			} else if (e[5] == 0x12) {
+				f12_page = page;
+				f12_data = e[3];
+			} else if (e[5] == 0x11) {
+				f11_page = page;
+				f11_data = e[3];
+			}
+		}
+	}
+	uint8_t q[21];
+	i2c_write(TS_ADDR, 0xff, (uint8_t)f01_page);
+	if (i2c_read(TS_ADDR, f01_query, q, 21) == 0) {
+		con_puts("  F01 product id: ");
+		for (int i = 11; i < 21 && q[i] >= 0x20 && q[i] < 0x7f; i++)
+			con_putc(q[i]);
+		con_putc('\n');
+	}
+	int page2d = f12_page >= 0 ? f12_page : f11_page;
+	uint8_t data2d = f12_page >= 0 ? f12_data : f11_data;
+	if (page2d < 0) {
+		con_puts("  no 2D sensor function (F11/F12)\n");
+		con_fg = 0x00ffffff;
+		return;
+	}
+	con_fg = 0x0040ff40;
+	con_puts("  TOUCH THE SCREEN NOW (25 s): raw data of the 2D sensor function when it changes\n");
+	con_fg = SHIM_COLOR;
+	uint8_t last[16] = { 0 }, d[16], st;
+	uint64_t end = ticks() + 25ULL * 19200000, next = 0;
+	int lines = 0;
+	while (ticks() < end && lines < 40) {
+		if (pin_get(TS_IRQ) != 0 && ticks() < next) {	/* nothing pending: look again every 50 ms anyway */
+			delay_us(2000);
+			continue;
+		}
+		next = ticks() + 960000;
+		i2c_write(TS_ADDR, 0xff, (uint8_t)f01_page);
+		i2c_read(TS_ADDR, (uint8_t)(f01_data + 1), &st, 1);	/* F01 interrupt status: reading clears it */
+		i2c_write(TS_ADDR, 0xff, (uint8_t)page2d);
+		if (i2c_read(TS_ADDR, data2d, d, 16) != 0)
+			continue;
+		if (memcmp(d, last, 16) == 0)
+			continue;
+		memcpy(last, d, 16);
+		con_puts("  int ");
+		con_byte(st);
+		con_puts(" irq ");
+		con_putc('0' + pin_get(TS_IRQ));
+		con_puts(" :");
+		for (int i = 0; i < 16; i++) {
+			con_putc(' ');
+			con_byte(d[i]);
+		}
+		if (f12_page >= 0) {
+			con_puts("   F12 finger0 x ");
+			con_hex(d[1] | d[2] << 8);
+			con_puts(" y ");
+			con_hex(d[3] | d[4] << 8);
+		}
+		con_putc('\n');
+		lines++;
+		delay_us(100000);
+	}
+	con_puts("touch probe done\n");
+	con_fg = 0x00ffffff;
+}
 /* ------------------------------------------------------------------ main */
 void shim_main(uint64_t dtb, uint64_t here)
 {
+	uint32_t reason = r32(IMEM_RESTART_REASON);
+	ramlog_init();
 	display_init();
 	uint64_t on = smc(0xc4000003, KICK_MPIDR, (uint64_t)kick_entry, 0);	/* PSCI CPU_ON: the refresher */
 	con_row = 0;
@@ -578,11 +989,19 @@ void shim_main(uint64_t dtb, uint64_t here)
 	say("  running at ", here);
 	say("  LK device tree at ", dtb);
 	say("  image end ", (uint64_t)_image_end);
+	say("  IMEM restart reason at start ", reason);
+	auto_return_ok = reason != RECOVERY_MAGIC;
+	if (!auto_return_ok)
+		note("  (LK did not take the recovery magic last time: no automatic return to TWRP in this run)");
 	if (here != LINK_BASE)
 		stop("LK did not load the shim at its link address 0x20080000");
 	delay_us(50000);
 	say("  refresher core 3: CPU_ON returned ", on);
 	say("  refresher frames after 50 ms: ", kick_frames);
+#if TOUCH_PROBE
+	touch_probe();
+	stop("touch probe build: take a photo of this screen, then reboot to TWRP (Vol Up + Home + Power)");
+#endif
 
 	uint64_t psize = (uint64_t)(payload_bin_end - payload_bin);
 	if (rd32(payload_bin) != 0x50554e58)		/* "XNUP" */
@@ -593,6 +1012,12 @@ void shim_main(uint64_t dtb, uint64_t here)
 	tables_init();
 	efi_entry_fn entry = pe_load(loader_efi, (uint64_t)(loader_efi_end - loader_efi), (uint8_t *)LOADER_DEST);
 	say("  loader.efi relocated to 0x30000000, entry ", (uint64_t)entry);
+#ifdef AUTO_RETURN_S
+	if (auto_return_ok) {
+		kick_frames_limit = AUTO_RETURN_S * 60;
+		say("  back to TWRP after seconds: ", AUTO_RETURN_S);
+	}
+#endif
 	note("  calling efi_main");
 	efi_status s = entry(&image_handle_obj, &st);
 	say("t813 shim: efi_main returned ", s);
