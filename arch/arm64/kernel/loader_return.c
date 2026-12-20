@@ -61,6 +61,7 @@ extern void hakios_goodix_quiesce(void);
 extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
 extern void hakios_rmi4_quiesce(void);
+extern void hakios_gpio_keys_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
@@ -678,6 +679,7 @@ loader_return(void)
 	hakios_goodix_quiesce();       /* the Goodix touch controller's polling stopped, the chip powered down, if it was powered up */
 	hakios_fts_quiesce();          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
+	hakios_gpio_keys_quiesce();    /* the tablet's keys no longer looked at */
 	hakios_rmi4_quiesce();         /* ... and the Synaptics one, powered off */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */

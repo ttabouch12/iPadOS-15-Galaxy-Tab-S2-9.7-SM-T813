@@ -67,6 +67,8 @@ enum {
 	                                         * FT6x36 ...) on I2C, wired as touch-i2c { } says (board/ft5x06.c) */
 	HAKIOS_HAS_TOUCH_RMI4      = 1u << 23,  /* a Synaptics RMI4 controller (F12 reports) on I2C, wired as touch-i2c { }
 	                                         * says (board/rmi4.c); the Galaxy Tab S2's S5807 */
+	HAKIOS_HAS_GPIO_KEYS       = 1u << 24,  /* the Galaxy Tab S2's keys, on pins and its PMIC (board/gpio_keys.c) */
+	HAKIOS_HAS_SDHCI_MSM8976   = 1u << 25,  /* that tablet's microSD card, on the SoC's second SDHCI controller (board/sdhci.c) */
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */

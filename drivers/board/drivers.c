@@ -99,6 +99,8 @@ hakios_drivers_init(void)
 	if (CONFIG_QCOM_BUTTONS) {
 		hakios_buttons_init();  /* boot-arg buttons=1: the power and volume keys */
 	}
+	hakios_sdhci_init();            /* boot-arg sd=1: that tablet's microSD card */
+	hakios_gpio_keys_init();        /* boot-arg gpio_keys=1: the Galaxy Tab S2's keys */
 	if (CONFIG_QCOM_RTC) {
 		hakios_rtc_init();  /* the PMIC's clock, read once for process 1: hw.rtc_seconds (rtc=0: not read) */
 	}

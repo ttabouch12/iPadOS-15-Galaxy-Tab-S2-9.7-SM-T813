@@ -7,7 +7,7 @@
 	name = "t813";
 	description = "Samsung Galaxy Tab S2 9.7 (SM-T813)";
 	soc = "msm8976";
-	features = "touch-rmi4";
+	features = "touch-rmi4", "gpio-keys", "sdhci-msm8976";
 	// The touch screen: a Synaptics S5807 (RMI4, F12 reports) on I2C, its bus on two of the SoC's pins driven by hand
 	// (board/rmi4.c). Powered as Samsung's synaptics_power_ctrl() does: vdd_en (GPIO 69), 500 us, io_en (GPIO 21).
 	// No reset pin. Coordinates as the panel's portrait: 1536 x 2048.
@@ -32,6 +32,6 @@
 	boot {
 		fastboot-product = "gts210vewifi";
 		cpus = <1>;                     // one core until GICv2 secondary start works
-		bootargs = "-v", "rd=md0", "cpus=1", "touchscreen=1", "ramlog=0x40440000";
+		bootargs = "-v", "rd=md0", "cpus=1", "touchscreen=1", "gpio_keys=1", "sd=1", "ramlog=0x40440000";
 	};
 };

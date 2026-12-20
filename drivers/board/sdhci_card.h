@@ -1,0 +1,305 @@
+/*
+ * An SD card (SDHC, SDXC) behind the second SDHCI controller of an MSM8976, as board/sdhci.c drives it: polled, the data
+ * through the controller's buffer (no DMA), 4 bits wide at 50 MHz ("high speed", 3 V signals). Included by board/sdhci.c.
+ *
+ * The card's two supplies and its power cycle are the boot shim's (arch/arm64/boot/t813-shim/shim.c, sd_power()): the
+ * card must come here freshly powered, as one that was switched to 1.8 V signals stays so until it loses its power.
+ *
+ * Registers: the SD Host Controller specification 3.0; the wrapper's and the clock's, Linux's sdhci-msm.c and
+ * gcc-msm8976.c. shortcut: 50 MHz and PIO, some 20 MB/s at a whole core; SDR104 and ADMA when that is too slow.
+ */
+
+/* the clock: SDC2's root clock generator and its two branches, in the GCC */
+#define RCG_COMMAND             (gcc + 0x43004)         /* then configuration, M, N, D */
+#define BRANCH_APPS             (gcc + 0x43018)
+#define BRANCH_AHB              (gcc + 0x4301c)
+#define SDC2_PADS               0x109000                /* in the TLMM: pulls and drive strengths of the card's lines */
+
+#define BLOCK_SIZE              (hc + 0x04)             /* (with the block count above it) */
+#define ARGUMENT                (hc + 0x08)
+#define TRANSFER_AND_COMMAND    (hc + 0x0c)
+#define RESPONSE                (hc + 0x10)
+#define BUFFER                  (hc + 0x20)
+#define PRESENT                 (hc + 0x24)
+#define HOST_CONTROL            (hc + 0x28)
+#define POWER_CONTROL           (hc + 0x29)
+#define CLOCK_CONTROL           (hc + 0x2c)
+#define TIMEOUT_CONTROL         (hc + 0x2e)
+#define SOFTWARE_RESET          (hc + 0x2f)
+#define STATUS                  (hc + 0x30)
+#define STATUS_ENABLE           (hc + 0x34)
+#define SIGNAL_ENABLE           (hc + 0x38)
+
+#define DONE_COMMAND            (1u << 0)
+#define DONE_TRANSFER           (1u << 1)
+#define WRITE_READY             (1u << 4)
+#define READ_READY              (1u << 5)
+#define ERROR                   (1u << 15)
+
+/* a command's response, as COMMAND wants it said */
+#define R_NONE                  0x00
+#define R1                      0x1a            /* (R6, R7 likewise) */
+#define R1B                     0x1b
+#define R2                      0x09
+#define R3                      0x02
+#define DATA                    0x20
+
+#define MODE_COUNT              (1u << 1)
+#define MODE_AUTO_STOP          (1u << 2)
+#define MODE_READ               (1u << 4)
+#define MODE_MANY               (1u << 5)
+
+static bool
+wait_bits(vm_offset_t reg, uint32_t mask, uint32_t wanted, uint32_t us, const char *what)
+{
+	uint64_t until = now_us() + us;
+
+	while ((r32(reg) & mask) != wanted) {
+		if (now_us() > until) {
+			say("sd: %s: not within %u us (0x%x)\n", what, us, r32(reg));
+			return false;
+		}
+	}
+	return true;
+}
+
+/* the reset of the command's and the data's halves (6), or of all (1) */
+static bool
+reset(uint8_t which)
+{
+	w8(SOFTWARE_RESET, which);
+	return wait_bits(hc + 0x2c, (uint32_t)which << 24, 0, 100000, "the controller's reset");
+}
+
+/* The wrapper asks for leave at each change of the power or the signals' voltage, and waits for the answer. */
+static void
+answer_power(void)
+{
+	uint32_t asked = 0;
+
+	for (unsigned i = 0; i < 500 && (asked = r32(core + 0xdc) & 0xf) == 0; i++) {
+		spin_us(10);
+	}
+	for (unsigned i = 0; i < 10 && (r32(core + 0xdc) & asked) != 0; i++) {
+		w32(core + 0xe4, asked);
+		spin_us(10);
+	}
+	if (asked != 0) {
+		w32(core + 0xe8, (asked & 3 ? 1 | 4 : 0) | (asked & 0xc ? 4 : 0));
+	}
+}
+
+/* the root clock: SOURCE (0: 19.2 MHz, 1: 800 MHz) / ((DIVIDER + 1) / 2) * M / N; with the card's clock stopped meanwhile */
+static bool
+set_clock(uint32_t source, uint32_t divider, uint32_t m, uint32_t n)
+{
+	w16(CLOCK_CONTROL, 0);
+	w32(RCG_COMMAND + 8, m);
+	w32(RCG_COMMAND + 12, n != 0 ? ~(n - m) : 0);
+	w32(RCG_COMMAND + 16, n != 0 ? ~n : 0);
+	w32(RCG_COMMAND + 4, divider | source << 8 | (n != 0 ? 2u << 12 : 0));
+	w32(RCG_COMMAND, r32(RCG_COMMAND) | 1);
+	if (!wait_bits(RCG_COMMAND, 1, 0, 10000, "the clock's change")) {
+		return false;
+	}
+	w16(CLOCK_CONTROL, 1);
+	if (!wait_bits(CLOCK_CONTROL, 2, 2, 100000, "the controller's clock")) {
+		return false;
+	}
+	w16(CLOCK_CONTROL, 5);
+	spin_us(200);
+	return true;
+}
+
+static unsigned errors_said;
+
+static bool
+failed(const char *what, uint32_t index, uint32_t argument)
+{
+	if (errors_said++ < 12) {
+		say("sd: command %u (0x%x): %s: status 0x%x, present 0x%x\n", index, argument, what, r32(STATUS), r32(PRESENT));
+	}
+	(void)reset(6);
+	w32(STATUS, ~0u);
+	return false;
+}
+
+/* until one of WANTED or an error */
+static bool
+wait_status(uint32_t wanted, uint32_t us)
+{
+	uint64_t until = now_us() + us;
+	uint32_t status;
+
+	while (((status = r32(STATUS)) & (wanted | ERROR)) == 0) {
+		if (now_us() > until) {
+			return false;
+		}
+	}
+	return (status & ERROR) == 0;
+}
+
+static bool
+command(uint32_t index, uint32_t argument, uint32_t response, uint32_t mode)
+{
+	uint32_t busy = 1 | (response & DATA || response == R1B ? 2 : 0);
+
+	if (!wait_bits(PRESENT, busy, 0, 1000000, "the lines free")) {
+		return failed("not sent", index, argument);
+	}
+	w32(STATUS, ~0u);
+	w32(ARGUMENT, argument);
+	w32(TRANSFER_AND_COMMAND, mode | (index << 8 | response) << 16);
+	if (!wait_status(DONE_COMMAND, 500000)) {
+		return failed("not answered", index, argument);
+	}
+	if (response == R1B && !wait_status(DONE_TRANSFER, 1000000)) {
+		return failed("busy for too long", index, argument);
+	}
+	return true;
+}
+
+/* COUNT blocks of SIZE bytes, read or written by command INDEX */
+static bool
+transfer(uint32_t index, uint32_t argument, uint8_t *data, uint32_t size, uint32_t count, bool write)
+{
+	uint32_t mode = write ? 0 : MODE_READ;
+
+	if (count > 1) {
+		mode |= MODE_COUNT | MODE_AUTO_STOP | MODE_MANY;
+	}
+	if (!wait_bits(PRESENT, 3, 0, 1000000, "the lines free")) {
+		return failed("not sent", index, argument);
+	}
+	w32(BLOCK_SIZE, size | count << 16);
+	if (!command(index, argument, R1 | DATA, mode)) {
+		return false;
+	}
+	for (uint32_t block = 0; block < count; block++) {
+		uint32_t ready = write ? WRITE_READY : READ_READY;
+
+		if (!wait_status(ready, 1000000)) {
+			return failed("no data", index, argument);
+		}
+		w32(STATUS, ready);
+		for (uint32_t i = 0; i < size; i += 4, data += 4) {
+			uint32_t word;
+
+			if (write) {
+				__builtin_memcpy(&word, data, 4);
+				w32(BUFFER, word);
+			} else {
+				word = r32(BUFFER);
+				__builtin_memcpy(data, &word, 4);
+			}
+		}
+	}
+	if (!wait_status(DONE_TRANSFER, 2000000)) {
+		return failed("the transfer does not end", index, argument);
+	}
+	w32(STATUS, ~0u);
+	return true;
+}
+
+static uint32_t card_address;           /* where the card's own number goes in an argument */
+
+static bool
+app_command(uint32_t index, uint32_t argument, uint32_t response)
+{
+	return command(55, card_address, R1, 0) && command(index, argument, response, 0);
+}
+
+/* The controller and the card brought up; its size, in sectors of 512 bytes. */
+static bool
+card_start(uint64_t *sectors)
+{
+	static uint8_t function[64];
+	uint64_t until;
+	uint32_t ocr;
+
+	w32(BRANCH_AHB, r32(BRANCH_AHB) | 1);
+	w32(BRANCH_APPS, r32(BRANCH_APPS) | 1);
+	if (!wait_bits(BRANCH_AHB, 1u << 31, 0, 10000, "the bus clock")) {
+		return false;
+	}
+	w32(core + 0x78, r32(core + 0x78) | 1 | 1u << 13);      /* the standard's registers, not the wrapper's older ones */
+	if (!reset(1)) {
+		return false;
+	}
+	answer_power();
+	w32(hc + 0x10c, 0xa9c | 1u << 15);                      /* the vendor's register as after power-on; 3 V pads */
+	w32(hc + 0x100, r32(hc + 0x100) | 1u << 30);            /* the delay line (for 100 MHz and more) off */
+	w32(hc + 0x100, r32(hc + 0x100) | 1u << 29);
+	w8(POWER_CONTROL, 0x0d);                                /* 3.0 V, on */
+	answer_power();
+	w8(TIMEOUT_CONTROL, 0x0e);
+	w32(STATUS, ~0u);
+	w32(STATUS_ENABLE, 0xffff0033);
+	w32(SIGNAL_ENABLE, 0);
+	w8(HOST_CONTROL, 0);
+	if (!set_clock(0, 23, 1, 4)) {                          /* 400 kHz */
+		return false;
+	}
+	sleep_ms(5);
+
+	(void)command(0, 0, R_NONE, 0);
+	sleep_ms(2);
+	if (!command(8, 0x1aa, R1, 0) || (r32(RESPONSE) & 0xfff) != 0x1aa) {
+		say("sd: no card, or one of before 2006 (0x%x)\n", r32(RESPONSE));
+		return false;
+	}
+	card_address = 0;
+	until = now_us() + 1500000;
+	do {
+		if (now_us() > until || !app_command(41, 0x40ff8000, R3)) {
+			say("sd: the card does not come out of its reset\n");
+			return false;
+		}
+		ocr = r32(RESPONSE);
+		sleep_ms(10);
+	} while (!(ocr >> 31));
+	if (!(ocr >> 30 & 1)) {
+		say("sd: a card of 2 GB or less: not read by this driver\n");
+		return false;
+	}
+	if (!command(2, 0, R2, 0) || !command(3, 0, R1, 0)) {
+		return false;
+	}
+	card_address = r32(RESPONSE) & 0xffff0000;
+	if (!command(9, card_address, R2, 0)) {
+		return false;
+	}
+	*sectors = (uint64_t)((r32(RESPONSE + 4) >> 8 & 0x3fffff) + 1) * 1024;
+	if (!command(7, card_address, R1B, 0) || !app_command(6, 2, R1)) {      /* selected; 4 bits wide */
+		return false;
+	}
+	w8(HOST_CONTROL, 2);
+	if (!set_clock(1, 31, 1, 2)) {                          /* 25 MHz */
+		return false;
+	}
+	if (transfer(6, 0x80fffff1, function, sizeof(function), 1, false) && (function[16] & 0xf) == 1) {
+		w8(HOST_CONTROL, 2 | 4);
+		if (!set_clock(1, 31, 0, 0)) {                  /* 50 MHz */
+			return false;
+		}
+	} else {
+		say("sd: the card stays at 25 MHz\n");
+	}
+	say("sd: card 0x%x, %llu sectors (%llu MB)\n", card_address >> 16, *sectors, *sectors >> 11);
+	return true;
+}
+
+/* 1 to 128 sectors; tried three times */
+static bool
+card_io(uint64_t sector, void *data, uint32_t count, bool write)
+{
+	uint32_t index = (write ? 24 : 17) + (count > 1);
+
+	for (unsigned tries = 0; tries < 3; tries++) {
+		if (transfer(index, (uint32_t)sector, data, 512, count, write)) {
+			return true;
+		}
+		(void)command(12, 0, R1B, 0);           /* (a transfer broken off leaves the card in it) */
+	}
+	return false;
+}
