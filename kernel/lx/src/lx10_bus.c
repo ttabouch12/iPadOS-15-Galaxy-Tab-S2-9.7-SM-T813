@@ -75,7 +75,7 @@ device_printf(device_t device, const char *format, ...)
 	va_list list;
 
 	va_start(list, format);
-	if (strstr(format, "%pV") != NULL) {            /* (Linux's: a format and its arguments inside this one) */
+	if (strncmp(format, "%pV", 3) == 0) {            /* (Linux's: a format and its arguments inside this one) */
 		struct va_format *inside = va_arg(list, struct va_format *);
 
 		vsnprintf(line, sizeof(line), inside->fmt, *inside->va);
