@@ -67,7 +67,7 @@ touch_controller_init(void)
 }
 
 /*
- * The root on a disk of one of the drivers here: boot-arg rd=sd0 or rd=rvblk0 (iokit/bsddev/IOKitBSDInit.cpp asks, before
+ * The root on a disk of one of the drivers here: boot-arg rd=emmc0, rd=sd0 or rd=rvblk0 (iokit/bsddev/IOKitBSDInit.cpp asks, before
  * hakios_drivers_init()). The driver is started now, and waited for.
  */
 bool hakios_storage_is(const char *name);
@@ -76,13 +76,13 @@ dev_t hakios_storage_root(const char *name);
 bool
 hakios_storage_is(const char *name)
 {
-	return strcmp(name, "sd0") == 0 || strcmp(name, "rvblk0") == 0;
+	return strcmp(name, "emmc0") == 0 || strcmp(name, "sd0") == 0 || strcmp(name, "rvblk0") == 0;
 }
 
 dev_t
 hakios_storage_root(const char *name)
 {
-	return strcmp(name, "sd0") == 0 ? hakios_sdhci_root() : hakios_virtio_blk_root();
+	return strcmp(name, "rvblk0") == 0 ? hakios_virtio_blk_root() : hakios_sdhci_root(name);
 }
 
 void
@@ -118,7 +118,7 @@ hakios_drivers_init(void)
 	if (CONFIG_QCOM_BUTTONS) {
 		hakios_buttons_init();  /* boot-arg buttons=1: the power and volume keys */
 	}
-	hakios_sdhci_init();            /* boot-arg sd=1: that tablet's microSD card */
+	hakios_sdhci_init();            /* boot-arg sd=1: that tablet's eMMC partition and microSD card */
 	hakios_gpio_keys_init();        /* boot-arg gpio_keys=1: the Galaxy Tab S2's keys */
 	if (CONFIG_QCOM_RTC) {
 		hakios_rtc_init();  /* the PMIC's clock, read once for process 1: hw.rtc_seconds (rtc=0: not read) */

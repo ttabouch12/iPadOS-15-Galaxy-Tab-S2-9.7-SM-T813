@@ -1,8 +1,9 @@
 /*
- * The microSD card of the Galaxy Tab S2 (MSM8976, the second SDHCI controller): the whole card as /dev/sd0 (block) and
- * /dev/rsd0 (character). Boot-arg sd=1. The controller and the card: board/sdhci_card.h.
- *
- * The tablet's own storage, on the first controller, is not this driver's and is never touched.
+ * The storage of the Galaxy Tab S2 (MSM8976), each as a block and a character device:
+ *   /dev/emmc0  boot-args emmc_first=SECTOR emmc_sectors=COUNT: that part of the tablet's own eMMC, the partition given to
+ *               Darwin. Nothing outside it can be read or written through here.
+ *   /dev/sd0    boot-arg sd=1: the whole microSD card.
+ * The controllers and the cards: board/sdhci_card.h.
  */
 
 #include <kern/clock.h>
@@ -33,7 +34,7 @@ HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 #define SD_SECTOR       512
 #define SD_MAX_XFER     (64 * 1024)
 
-static vm_offset_t hc, core, gcc;
+static vm_offset_t gcc;
 
 static inline __attribute__((unused)) uint32_t r32(vm_offset_t a) { return *(volatile uint32_t *)a; }
 static inline __attribute__((unused)) void w32(vm_offset_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
@@ -46,16 +47,20 @@ static inline __attribute__((unused)) void w8(vm_offset_t a, uint8_t v) { *(vola
 
 static LCK_GRP_DECLARE(sd_lck_grp, "hakios-sd");
 static lck_mtx_t sd_lock;
-static uint64_t sd_sectors;
-static bool sd_ready;
+static struct slot slots[] = {
+	{ .name = "sd0", .clock = 0x43004 },
+	{ .name = "emmc0", .clock = 0x42004, .emmc = true },
+};
+#define SLOT_OF(dev)            (&slots[minor(dev) & 1])
+/* shortcut: one lock for both cards, one transfer at a time; a lock and a `slot' each when both are busy at once */
 static int sd_bmajor = -1, sd_cmajor = -1;
 
 /* ---- open / close / strategy / ioctl / size ---- */
 
 static int
-sd_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
+sd_open(dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
 {
-	if (!sd_ready) {
+	if (!SLOT_OF(dev)->ready) {
 		return ENXIO;
 	}
 	return 0;
@@ -71,11 +76,12 @@ sd_close(__unused dev_t dev, __unused int flags, __unused int devtype,
 static void
 sd_strategy(buf_t bp)
 {
+	dev_t dev = buf_device(bp);
 	uint64_t offset;
 	size_t len;
 	int error;
 
-	if (!sd_ready) {
+	if (!SLOT_OF(dev)->ready) {
 		buf_seterror(bp, ENXIO);
 		buf_biodone(bp);
 		return;
@@ -89,14 +95,14 @@ sd_strategy(buf_t bp)
 	offset = (uint64_t)buf_blkno(bp) * SD_SECTOR;
 	len = buf_count(bp);
 
-	if (offset >= sd_sectors * SD_SECTOR) {
-		buf_seterror(bp, offset == sd_sectors * SD_SECTOR ? 0 : EINVAL);
+	if (offset >= SLOT_OF(dev)->sectors * SD_SECTOR) {
+		buf_seterror(bp, offset == SLOT_OF(dev)->sectors * SD_SECTOR ? 0 : EINVAL);
 		buf_setresid(bp, buf_count(bp));
 		buf_biodone(bp);
 		return;
 	}
-	if (offset + len > sd_sectors * SD_SECTOR) {
-		len = (size_t)(sd_sectors * SD_SECTOR - offset);
+	if (offset + len > SLOT_OF(dev)->sectors * SD_SECTOR) {
+		len = (size_t)(SLOT_OF(dev)->sectors * SD_SECTOR - offset);
 	}
 
 	error = 0;
@@ -111,6 +117,7 @@ sd_strategy(buf_t bp)
 				chunk = SD_MAX_XFER;
 			}
 			lck_mtx_lock(&sd_lock);
+			slot = SLOT_OF(dev);
 			if (!card_io((offset + done) / SD_SECTOR, dst + done, (uint32_t)(chunk / SD_SECTOR),
 			    !(buf_flags(bp) & B_READ))) {
 				error = EIO;
@@ -127,10 +134,10 @@ sd_strategy(buf_t bp)
 }
 
 static int
-sd_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int fflag,
+sd_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag,
     __unused proc_t p)
 {
-	if (!sd_ready) {
+	if (!SLOT_OF(dev)->ready) {
 		return ENXIO;
 	}
 	switch (cmd) {
@@ -143,7 +150,7 @@ sd_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int fflag,
 		}
 		return 0;
 	case DKIOCGETBLOCKCOUNT:
-		*(uint64_t *)data = sd_sectors;
+		*(uint64_t *)data = SLOT_OF(dev)->sectors;
 		return 0;
 	case DKIOCISWRITABLE:
 		*(uint32_t *)data = 1;
@@ -160,19 +167,18 @@ sd_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int fflag,
 static int
 sd_size(dev_t dev)
 {
-	(void)dev;
-	return sd_ready ? SD_SECTOR : -1;
+	return SLOT_OF(dev)->ready ? SD_SECTOR : -1;
 }
 
 /* ---- character device: through a buffer of the kernel's ---- */
 
 static int
-sd_rw(struct uio *uio, bool write)
+sd_rw(dev_t dev, struct uio *uio, bool write)
 {
 	vm_offset_t bounce = 0;
 	int error = 0;
 
-	if (!sd_ready) {
+	if (!SLOT_OF(dev)->ready) {
 		return ENXIO;
 	}
 	if (uio_offset(uio) < 0 || uio_offset(uio) % SD_SECTOR != 0 || uio_resid(uio) % SD_SECTOR != 0) {
@@ -182,7 +188,7 @@ sd_rw(struct uio *uio, bool write)
 		return ENOMEM;
 	}
 	while (uio_resid(uio) > 0 && error == 0) {
-		uint64_t offset = (uint64_t)uio_offset(uio), end = sd_sectors * SD_SECTOR;
+		uint64_t offset = (uint64_t)uio_offset(uio), end = SLOT_OF(dev)->sectors * SD_SECTOR;
 		size_t chunk = (size_t)MIN((uint64_t)uio_resid(uio), (uint64_t)SD_MAX_XFER);
 
 		if (offset >= end) {
@@ -196,6 +202,7 @@ sd_rw(struct uio *uio, bool write)
 			}
 		}
 		lck_mtx_lock(&sd_lock);
+		slot = SLOT_OF(dev);
 		error = card_io(offset / SD_SECTOR, (void *)bounce, (uint32_t)(chunk / SD_SECTOR), write) ? 0 : EIO;
 		lck_mtx_unlock(&sd_lock);
 		if (error == 0 && !write) {
@@ -207,15 +214,15 @@ sd_rw(struct uio *uio, bool write)
 }
 
 static int
-sd_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+sd_read(dev_t dev, struct uio *uio, __unused int ioflag)
 {
-	return sd_rw(uio, false);
+	return sd_rw(dev, uio, false);
 }
 
 static int
-sd_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+sd_write(dev_t dev, struct uio *uio, __unused int ioflag)
 {
-	return sd_rw(uio, true);
+	return sd_rw(dev, uio, true);
 }
 
 static const struct bdevsw sd_bdevsw = {
@@ -245,99 +252,112 @@ static const struct cdevsw sd_cdevsw = {
 	.d_type       = D_DISK,
 };
 
-/* ---- bring-up thread ---- */
+/* ---- bringing it up ---- */
 
 static void
-sd_thread(__unused void *parameter, __unused wait_result_t result)
+sd_thread(void *parameter, __unused wait_result_t result)
 {
-	uint64_t sectors;
+	struct slot *mine = parameter;
+	dev_t unit = (dev_t)(mine - slots);
+	uint64_t sectors = 0;
+	char raw[8];
+	bool there;
 
-	if (!card_start(&sectors)) {
-		say("sd: card_start failed\n");
-		thread_terminate(current_thread());
-		return;
+	lck_mtx_lock(&sd_lock);
+	slot = mine;
+	there = card_start(&sectors);
+	if (there && !mine->emmc) {
+		mine->sectors = sectors;
+	} else if (there && (mine->first >= sectors || mine->sectors > sectors - mine->first)) {
+		say("sd: the eMMC has no sectors %llu to %llu\n", mine->first, mine->first + mine->sectors);
+		there = false;
 	}
-	sd_sectors = sectors;
-	sd_bmajor = bdevsw_add(-1, &sd_bdevsw);
-	if (sd_bmajor < 0) {
-		say("sd: bdevsw_add failed\n");
-		thread_terminate(current_thread());
-		return;
+	if (there && sd_bmajor < 0) {
+		sd_bmajor = bdevsw_add(-1, &sd_bdevsw);
+		sd_cmajor = sd_bmajor < 0 ? -1 : cdevsw_add_with_bdev(-1, &sd_cdevsw, sd_bmajor);
 	}
-	sd_cmajor = cdevsw_add_with_bdev(-1, &sd_cdevsw, sd_bmajor);
-	if (sd_cmajor < 0) {
-		say("sd: cdevsw_add failed\n");
-		thread_terminate(current_thread());
-		return;
-	}
-	if (devfs_make_node(makedev(sd_bmajor, 0), DEVFS_BLOCK, UID_ROOT,
-	    GID_OPERATOR, 0600, "sd0") == NULL ||
-	    devfs_make_node(makedev(sd_cmajor, 0), DEVFS_CHAR, UID_ROOT,
-	    GID_OPERATOR, 0600, "rsd0") == NULL) {
-		say("sd: devfs_make_node failed\n");
-		thread_terminate(current_thread());
-		return;
-	}
-	sd_ready = true;
-
-	{
-		/* what it costs, and that it is data: 4 MB from the start */
+	there = there && sd_cmajor >= 0;
+	if (there) {
 		vm_offset_t buffer = 0;
 		uint64_t began = now_us();
-		uint32_t sum = 0;
 
+		/* what it costs: 4 MB from the start */
 		if (kmem_alloc(kernel_map, &buffer, SD_MAX_XFER, KMA_KOBJECT | KMA_DATA, VM_KERN_MEMORY_FILE) == KERN_SUCCESS) {
-			for (uint64_t at = 0; at < 8192; at += SD_MAX_XFER / SD_SECTOR) {
-				lck_mtx_lock(&sd_lock);
-				(void)card_io(at, (void *)buffer, SD_MAX_XFER / SD_SECTOR, false);
-				lck_mtx_unlock(&sd_lock);
-				for (unsigned i = 0; i < SD_MAX_XFER / 4; i++) {
-					sum += ((uint32_t *)buffer)[i];
-				}
+			for (uint64_t at = 0; at < 8192 && there; at += SD_MAX_XFER / SD_SECTOR) {
+				there = card_io(at, (void *)buffer, SD_MAX_XFER / SD_SECTOR, false);
 			}
-			say("sd: /dev/sd0: the first 4 MB read in %llu ms, their words' sum 0x%x\n", (now_us() - began) / 1000, sum);
 			kmem_free(kernel_map, buffer, SD_MAX_XFER);
 		}
+		say("sd: /dev/%s: %llu MB from sector %llu on; the first 4 MB read in %llu ms\n", mine->name, mine->sectors >> 11,
+		    mine->first, (now_us() - began) / 1000);
+	}
+	lck_mtx_unlock(&sd_lock);
+	if (there) {
+		snprintf(raw, sizeof(raw), "r%s", mine->name);
+		there = devfs_make_node(makedev(sd_bmajor, unit), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0600, "%s", mine->name) != NULL &&
+		    devfs_make_node(makedev(sd_cmajor, unit), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0600, "%s", raw) != NULL;
+	}
+	mine->ready = there;
+	if (!there) {
+		say("sd: no /dev/%s\n", mine->name);
 	}
 	thread_terminate(current_thread());
 }
 
-static bool sd_started;
+static void
+slot_start(struct slot *s, uint64_t controller, uint64_t wrapper)
+{
+	thread_t thread;
+
+	if (s->started) {
+		return;
+	}
+	s->started = true;
+#undef hc
+#undef core
+	s->hc = ml_io_map(controller, 0x200);
+	s->core = ml_io_map(wrapper, 0x800);
+	if (kernel_thread_start(sd_thread, s, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		say("sd: cannot start the thread of %s\n", s->name);
+	}
+}
 
 void
 hakios_sdhci_init(void)
 {
 	uint32_t enabled = 0;
-	thread_t thread;
 
-	if (sd_started || !PE_parse_boot_argn("sd", &enabled, sizeof(enabled)) || !enabled || !hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+	if (!hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
 		return;
 	}
-	sd_started = true;
-	hc = ml_io_map(0x07864900, 0x200);
-	core = ml_io_map(0x07864000, 0x800);
-	gcc = ml_io_map(0x01800000, 0x80000);
-	{
-		/* the card's lines as Linux has them: clock 16 mA; command and data 10 mA, pulled up */
+	if (gcc == 0) {
+		/* the microSD card's lines as Linux has them: clock 16 mA; command and data 10 mA, pulled up */
 		vm_offset_t pads = ml_io_map(hakios_board()->pins.tlmm + SDC2_PADS, 0x1000);
 
 		w32(pads, (r32(pads) & ~0xffffu) | 7u << 6 | 3u << 11 | 4u << 3 | 3u << 9 | 4u);
+		gcc = ml_io_map(0x01800000, 0x80000);
+		lck_mtx_init(&sd_lock, &sd_lck_grp, LCK_ATTR_NULL);
 	}
-	lck_mtx_init(&sd_lock, &sd_lck_grp, LCK_ATTR_NULL);
-	if (kernel_thread_start(sd_thread, NULL, &thread) == KERN_SUCCESS) {
-		thread_deallocate(thread);
-	} else {
-		say("sd: cannot start its thread\n");
+	if (PE_parse_boot_argn("emmc_first", &slots[1].first, sizeof(slots[1].first)) &&
+	    PE_parse_boot_argn("emmc_sectors", &slots[1].sectors, sizeof(slots[1].sectors)) && slots[1].first != 0) {
+		slot_start(&slots[1], 0x07824900, 0x07824000);
+	}
+	if (PE_parse_boot_argn("sd", &enabled, sizeof(enabled)) && enabled) {
+		slot_start(&slots[0], 0x07864900, 0x07864000);
 	}
 }
 
-/* (called before the drivers are started: this one is started now, and has ten seconds) */
+/* the root's disk (boot-arg rd=emmc0 or rd=sd0), started now, before the other drivers: it has ten seconds; -1: none */
 int
-hakios_sdhci_root(void)
+hakios_sdhci_root(const char *name)
 {
+	struct slot *s = &slots[strcmp(name, slots[1].name) == 0];
+
 	hakios_sdhci_init();
-	for (unsigned i = 0; sd_started && !sd_ready && i < 1000; i++) {
+	for (unsigned i = 0; s->started && !s->ready && i < 1000; i++) {
 		sleep_ms(10);
 	}
-	return sd_ready ? makedev(sd_bmajor, 0) : -1;
+	return s->ready ? makedev(sd_bmajor, (dev_t)(s - slots)) : -1;
 }

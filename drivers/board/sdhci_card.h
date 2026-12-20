@@ -1,19 +1,34 @@
 /*
- * An SD card (SDHC, SDXC) behind the second SDHCI controller of an MSM8976, as board/sdhci.c drives it: polled, the data
- * by the controller's own DMA (ADMA2), 4 bits wide at 50 MHz ("high speed", 3 V signals). Included by board/sdhci.c.
+ * A card behind one of the two SDHCI controllers of an MSM8976 that board/sdhci.c drives: the tablet's own storage (an
+ * eMMC, 8 bits wide, on the first) or a microSD card (SDHC, SDXC, 4 bits wide, on the second). Polled, the data
+ * by the controller's own DMA (ADMA2), at 50 MHz ("high speed"). Included by board/sdhci.c.
  *
- * The card's two supplies and its power cycle are the boot shim's (arch/arm64/boot/t813-shim/shim.c, sd_power()): the
+ * The microSD card's two supplies and its power cycle are the boot shim's (arch/arm64/boot/t813-shim/shim.c, sd_power()): the
  * card must come here freshly powered, as one that was switched to 1.8 V signals stays so until it loses its power.
  *
  * Registers: the SD Host Controller specification 3.0; the wrapper's and the clock's, Linux's sdhci-msm.c and
  * gcc-msm8976.c. (Through the controller's buffer, word by word, a read came to 1.3 MB/s: a
- * register costs 3 us on this bus.) shortcut: 50 MHz, some 20 MB/s; SDR104 at 1.8 V when that is too slow.
+ * register costs 3 us on this bus.) shortcut: 50 MHz, some 20 MB/s for the card and 40 for the eMMC; SDR104 and HS200 when
+ * that is too slow.
  */
 
-/* the clock: SDC2's root clock generator and its two branches, in the GCC */
-#define RCG_COMMAND             (gcc + 0x43004)         /* then configuration, M, N, D */
-#define BRANCH_APPS             (gcc + 0x43018)
-#define BRANCH_AHB              (gcc + 0x4301c)
+struct slot {
+	const char *name;
+	vm_offset_t hc, core;           /* the controller's registers, and the wrapper's */
+	uint32_t clock;                 /* its root clock generator in the GCC */
+	bool emmc;
+	uint32_t address;               /* where the card's own number goes in an argument */
+	uint64_t first, sectors;        /* what is offered of it: all of a microSD card, one partition of the eMMC */
+	bool started, ready;
+};
+static struct slot *slot;               /* the one being talked to: under board/sdhci.c's lock */
+#define hc                      (slot->hc)
+#define core                    (slot->core)
+
+/* the clock: the slot's root clock generator and its two branches, in the GCC */
+#define RCG_COMMAND             (gcc + slot->clock)     /* then configuration, M, N, D */
+#define BRANCH_APPS             (gcc + slot->clock + 0x14)
+#define BRANCH_AHB              (gcc + slot->clock + 0x18)
 #define SDC2_PADS               0x109000                /* in the TLMM: pulls and drive strengths of the card's lines */
 
 #define BLOCK_SIZE              (hc + 0x04)             /* (with the block count above it) */
@@ -119,7 +134,7 @@ static bool
 failed(const char *what, uint32_t index, uint32_t argument)
 {
 	if (errors_said++ < 12) {
-		say("sd: command %u (0x%x): %s: status 0x%x, present 0x%x\n", index, argument, what, r32(STATUS), r32(PRESENT));
+		say("sd: %s: command %u (0x%x): %s: status 0x%x, present 0x%x\n", slot->name, index, argument, what, r32(STATUS), r32(PRESENT));
 	}
 	(void)reset(6);
 	w32(STATUS, ~0u);
@@ -249,22 +264,16 @@ transfer(uint32_t index, uint32_t argument, uint8_t *data, uint32_t size, uint32
 	return true;
 }
 
-static uint32_t card_address;           /* where the card's own number goes in an argument */
-
 static bool
 app_command(uint32_t index, uint32_t argument, uint32_t response)
 {
-	return command(55, card_address, R1, 0) && command(index, argument, response, 0);
+	return command(55, slot->address, R1, 0) && command(index, argument, response, 0);
 }
 
-/* The controller and the card brought up; its size, in sectors of 512 bytes. */
+/* the controller alone, the card's clock at 400 kHz */
 static bool
-card_start(uint64_t *sectors)
+controller_start(void)
 {
-	static uint8_t function[64];
-	uint64_t until;
-	uint32_t ocr;
-
 	w32(BRANCH_AHB, r32(BRANCH_AHB) | 1);
 	w32(BRANCH_APPS, r32(BRANCH_APPS) | 1);
 	if (!wait_bits(BRANCH_AHB, 1u << 31, 0, 10000, "the bus clock")) {
@@ -275,10 +284,11 @@ card_start(uint64_t *sectors)
 		return false;
 	}
 	answer_power();
-	w32(hc + 0x10c, 0xa9c | 1u << 15);                      /* the vendor's register as after power-on; 3 V pads */
+	/* the vendor's register as after power-on; the pads at 3 V, or the eMMC's 1.8 V */
+	w32(hc + 0x10c, 0xa9c | 1u << 15 | (slot->emmc ? 1u << 16 : 0));
 	w32(hc + 0x100, r32(hc + 0x100) | 1u << 30);            /* the delay line (for 100 MHz and more) off */
 	w32(hc + 0x100, r32(hc + 0x100) | 1u << 29);
-	w8(POWER_CONTROL, 0x0d);                                /* 3.0 V, on */
+	w8(POWER_CONTROL, slot->emmc ? 0x0b : 0x0d);            /* on, at 1.8 V or 3.0 V */
 	answer_power();
 	w8(TIMEOUT_CONTROL, 0x0e);
 	w32(STATUS, ~0u);
@@ -289,14 +299,67 @@ card_start(uint64_t *sectors)
 		return false;
 	}
 	sleep_ms(5);
-
 	(void)command(0, 0, R_NONE, 0);
 	sleep_ms(2);
+	return true;
+}
+
+/*
+ * The eMMC. Besides its resets and reads it is sent two SWITCH commands, for its bus's width and speed (EXT_CSD 183 and
+ * 185: lost with its power, nothing is stored), and writes inside the one partition that is this port's (card_io()).
+ */
+static bool
+emmc_switch(uint32_t index, uint32_t value)
+{
+	return command(6, 3u << 24 | index << 16 | value << 8, R1B, 0) && command(13, slot->address, R1, 0) &&
+	       !(r32(RESPONSE) & 1u << 7);
+}
+
+static bool
+emmc_start(uint64_t *sectors)
+{
+	static uint8_t ext_csd[512] __attribute__((aligned(64)));
+	uint64_t until = now_us() + 1500000;
+
+	do {
+		if (now_us() > until || !command(1, 0x40ff8080, R3, 0)) {
+			say("sd: the eMMC does not come out of its reset\n");
+			return false;
+		}
+		sleep_ms(10);
+	} while (!(r32(RESPONSE) >> 31));
+	slot->address = 1u << 16;
+	if (!command(2, 0, R2, 0) || !command(3, slot->address, R1, 0) || !command(7, slot->address, R1, 0)) {
+		return false;
+	}
+	if (!set_clock(1, 31, 1, 2) || !transfer(8, 0, ext_csd, 512, 1, false)) {       /* 25 MHz */
+		return false;
+	}
+	*sectors = ext_csd[212] | ext_csd[213] << 8 | ext_csd[214] << 16 | (uint64_t)ext_csd[215] << 24;
+	if (emmc_switch(185, 1) && emmc_switch(183, 2)) {       /* high speed, 8 bits */
+		w8(HOST_CONTROL, 0x20 | 4);
+		if (!set_clock(1, 31, 0, 0)) {                  /* 50 MHz */
+			return false;
+		}
+	} else {
+		say("sd: the eMMC stays slow\n");
+	}
+	say("sd: eMMC, %llu sectors (%llu MB), revision %u\n", *sectors, *sectors >> 11, ext_csd[192]);
+	return true;
+}
+
+static bool
+sd_card_start(uint64_t *sectors)
+{
+	static uint8_t function[64];
+	uint64_t until;
+	uint32_t ocr;
+
 	if (!command(8, 0x1aa, R1, 0) || (r32(RESPONSE) & 0xfff) != 0x1aa) {
 		say("sd: no card, or one of before 2006 (0x%x)\n", r32(RESPONSE));
 		return false;
 	}
-	card_address = 0;
+	slot->address = 0;
 	until = now_us() + 1500000;
 	do {
 		if (now_us() > until || !app_command(41, 0x40ff8000, R3)) {
@@ -313,12 +376,12 @@ card_start(uint64_t *sectors)
 	if (!command(2, 0, R2, 0) || !command(3, 0, R1, 0)) {
 		return false;
 	}
-	card_address = r32(RESPONSE) & 0xffff0000;
-	if (!command(9, card_address, R2, 0)) {
+	slot->address = r32(RESPONSE) & 0xffff0000;
+	if (!command(9, slot->address, R2, 0)) {
 		return false;
 	}
 	*sectors = (uint64_t)((r32(RESPONSE + 4) >> 8 & 0x3fffff) + 1) * 1024;
-	if (!command(7, card_address, R1B, 0) || !app_command(6, 2, R1)) {      /* selected; 4 bits wide */
+	if (!command(7, slot->address, R1B, 0) || !app_command(6, 2, R1)) {      /* selected; 4 bits wide */
 		return false;
 	}
 	w8(HOST_CONTROL, 2);
@@ -333,16 +396,27 @@ card_start(uint64_t *sectors)
 	} else {
 		say("sd: the card stays at 25 MHz\n");
 	}
-	say("sd: card 0x%x, %llu sectors (%llu MB)\n", card_address >> 16, *sectors, *sectors >> 11);
+	say("sd: card 0x%x, %llu sectors (%llu MB)\n", slot->address >> 16, *sectors, *sectors >> 11);
 	return true;
 }
 
-/* 1 to 128 sectors; tried three times */
+/* The controller and the card brought up; its size, in sectors of 512 bytes. */
+static bool
+card_start(uint64_t *sectors)
+{
+	return controller_start() && (slot->emmc ? emmc_start(sectors) : sd_card_start(sectors));
+}
+
+/* 1 to 128 sectors of what the slot offers, and of nothing else; tried three times */
 static bool
 card_io(uint64_t sector, void *data, uint32_t count, bool write)
 {
 	uint32_t index = (write ? 24 : 17) + (count > 1);
 
+	if (count == 0 || count > 128 || sector >= slot->sectors || count > slot->sectors - sector) {
+		return false;
+	}
+	sector += slot->first;
 	for (unsigned tries = 0; tries < 3; tries++) {
 		if (transfer(index, (uint32_t)sector, data, 512, count, write)) {
 			return true;
