@@ -50,6 +50,11 @@ static const char *const left_out[] = { VAR "/staged_system_apps", VAR "/MobileA
 #define MIGRATION       PLIST("<key>LastSystemVersion</key><string>19H422</string><key>DMLastMigrationResults</key><dict>" \
 	"<key>success</key><true/><key>buildVersion</key><string>19H422</string></dict>")
 
+/* the setup assistant has run, as it says so itself (userland/userland/build.sh) */
+#define SETUP_DONE      PLIST("<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/><key>ForceNoBuddy</key><true/>" \
+	"<key>SetupVersion</key><integer>99</integer><key>SetupState</key><string>SetupUsingAssistant</string>" \
+	"<key>SetupLastExit</key><date>2026-10-01T00:00:00Z</date>")
+
 static const struct { const char *path; uint32_t mode, id; const char *text; } made[] = {
 	{ VAR "/log", 0755, 0, NULL }, { VAR "/run", 0755, 0, NULL }, { VAR "/tmp", 01777, 0, NULL },
 	{ VAR "/log/com.apple.xpc.launchd", 0755, 0, NULL }, { VAR "/db", 0755, 0, NULL },
@@ -66,6 +71,7 @@ static const struct { const char *path; uint32_t mode, id; const char *text; } m
 	{ VAR "/root/Library/Preferences", 0700, 0, NULL }, { VAR "/root/Library/Logs", 0700, 0, NULL },
 	{ VAR "/keybags", 0700, 0, NULL }, { VAR "/keybags/persona.kb", 0600, 0, PERSONAS },
 	{ VAR "/mobile/Library/Preferences/com.apple.migration.plist", 0600, 501, MIGRATION },
+	{ VAR "/mobile/Library/Preferences/com.apple.purplebuddy.plist", 0600, 501, SETUP_DONE },
 };
 
 static struct entry *first, *last;
