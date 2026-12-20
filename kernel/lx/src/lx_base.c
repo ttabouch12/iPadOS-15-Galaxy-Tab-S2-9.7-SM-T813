@@ -986,6 +986,13 @@ linuxkpi_dev_alloc_skb(size_t size, gfp_t gfp)
 	uint8_t *raw;
 	uint32_t slot;
 
+#ifdef LX_ATH10K
+	/* (over SDIO the processor moves every byte: the data lies behind the description, in the same piece) */
+	if (size > (128u << 10) || (raw = lkpi_kmalloc(all + size + NET_SKB_PAD + 64, gfp)) == NULL) {
+		return (NULL);
+	}
+	(void)slot;
+#else
 	if (size > POOL_SLOT - NET_SKB_PAD) {		/* (not size + NET_SKB_PAD: that may come round past 0 to a few bytes) */
 		printf("lx: a buffer of %zu bytes is asked for; the slots are %u\n", size, POOL_SLOT);
 		return (NULL);
@@ -1003,12 +1010,17 @@ linuxkpi_dev_alloc_skb(size_t size, gfp_t gfp)
 	}
 	slot = pool.free_slots[--pool.free_count];
 	lx_os_unlock();
+#endif
 	skb = (struct sk_buff *)roundup2((uintptr_t)raw, 64);
 	skb->m = raw;				/* (the field FreeBSD keeps for what is behind a buffer) */
 	skb->prev = skb->next = skb;
 	skb->shinfo = (struct skb_shared_info *)((uint8_t *)skb + roundup2(sizeof(struct sk_buff), 64));
 	skb->truesize = size + NET_SKB_PAD;
+#ifdef LX_ATH10K
+	skb->head = skb->data = (uint8_t *)roundup2((uintptr_t)raw + all, 64);
+#else
 	skb->head = skb->data = pool.memory + POOL_RINGS + (size_t)slot * POOL_SLOT;
+#endif
 	skb_reset_tail_pointer(skb);
 	skb->end = skb->head + size + NET_SKB_PAD;
 	skb_reserve(skb, NET_SKB_PAD);
