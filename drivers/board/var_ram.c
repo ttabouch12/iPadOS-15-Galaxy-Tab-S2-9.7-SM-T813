@@ -279,6 +279,31 @@ touch_library(vfs_context_t ctx)
 	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);
 }
 
+/*
+ * The OpenGL ES library the window server draws with when there is a GPU (userland/touch15 loads it): "lib/" of the image
+ * that travels with the kernel, put where a program can map it. An image without it changes nothing.
+ */
+extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
+
+static void
+graphics_library(vfs_context_t ctx)
+{
+	static const char *const names[] = { "libOSMesa.8.dylib", "libhakios-gl.dylib" };
+
+	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		char path[96];
+		uint64_t size = 0;
+		const uint8_t *data = hakios_image_file("lib", names[i], &size, NULL);
+
+		if (data == NULL || size == 0 || size > 64u << 20) {
+			return;
+		}
+		snprintf(path, sizeof(path), VAR "/hakios/%s", names[i]);
+		printf("var_ram: %s: %llu KB, error %d\n", path, size >> 10,
+		    put(path, VREG, 0755, 0, 0, (const char *)data, (uint32_t)size, ctx));
+	}
+}
+
 void hakios_var_ram_init(void);
 
 void
@@ -329,6 +354,7 @@ hakios_var_ram_init(void)
 	}
 	if (error == 0) {
 		touch_library(ctx);
+		graphics_library(ctx);
 	}
 	printf("var_ram: " VAR " in memory: %u names of the template, %u failures\n", counted, failures);
 }

@@ -457,6 +457,68 @@ setup_skip(void)
 	}
 }
 
+/*
+ * An OpenGL ES library for CoreAnimation (userland/userland/src/eagl.c, Mesa behind it), where the kernel has put one and has
+ * a GPU (the service HakiosGPU), or with boot-arg gl=1 (Mesa's software driver: for QEMU); gl=0: never. Without a Metal
+ * device CA::WindowServer::EAGLServer::renderer() makes an EAGLContext, which the library stands behind, if CoreAnimation
+ * has been told that it may (CA_ENABLE_OGL; the flag it sets, for 19H422's QuartzCore, should it have looked already).
+ */
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *handle, const char *symbol);
+extern char *dlerror(void);
+extern int access(const char *path, int mode);
+extern int setenv(const char *name, const char *value, int overwrite);
+extern char *strstr(const char *in, const char *what);
+extern int sysctlbyname(const char *name, void *old, size_t *oldlen, void *new_value, size_t newlen);
+#define RTLD_NOW        2
+#define RTLD_DEFAULT    ((void *)-2)
+#define R_OK            4
+#define GL_LIBRARY      "/private/var/hakios/libhakios-gl.dylib"
+#define CA_OGL_FLAG     0x1f3737bb1ul
+#define CA_OGL_KNOWN    0x1c079a078ul           /* glBindTexture there, for the shared cache's slide */
+
+static void
+opengl_es(void)
+{
+	char arguments[1024] = "";
+	size_t size = sizeof(arguments) - 1;
+	const char *argument;
+	int wanted = -1;
+	void *known;
+
+	if (access(GL_LIBRARY, R_OK) != 0) {
+		return;
+	}
+	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && (argument = strstr(arguments, " gl=")) != NULL) {
+		wanted = argument[4] != '0';
+	}
+	if (wanted < 0) {
+		unsigned (*matching)(unsigned, void *) = dlsym(RTLD_DEFAULT, "IOServiceGetMatchingService");
+		void *(*named)(const char *) = dlsym(RTLD_DEFAULT, "IOServiceMatching");
+
+		wanted = matching != NULL && named != NULL && matching(0, named("HakiosGPU")) != 0;
+	}
+	if (!wanted) {
+		say("hakios: OpenGL ES: no GPU to draw with: CoreAnimation keeps its software renderer\n");
+		return;
+	}
+	setenv("CA_ENABLE_OGL", "1", 1);
+	if (dlopen(GL_LIBRARY, RTLD_NOW) == NULL) {
+		say("hakios: OpenGL ES: %s\n", dlerror());
+		return;
+	}
+	known = dlsym(RTLD_DEFAULT, "glBindTexture");
+	if (known != NULL && ((uintptr_t)known & 0xfff) == (CA_OGL_KNOWN & 0xfff)) {
+		volatile unsigned char *flag = (volatile unsigned char *)(CA_OGL_FLAG + ((uintptr_t)known - CA_OGL_KNOWN));
+
+		say("hakios: OpenGL ES: loaded; CoreAnimation's flag was %u\n", *flag);
+		*flag = 1;
+	} else {
+		say("hakios: OpenGL ES: loaded, but this is not the QuartzCore known here (glBindTexture at %p)\n", known);
+	}
+}
+
+
 __attribute__((constructor))
 static void
 touch15_init(void)
@@ -465,6 +527,7 @@ touch15_init(void)
 
 	say("hakios: loaded into %s (pid %d)\n", name ? name : "?", getpid());
 	if (name != NULL && strcmp(name, "backboardd") == 0) {
+		opengl_es();
 		input_start();
 	} else if (name != NULL && strcmp(name, "SpringBoard") == 0) {
 		idle_timer_start();
