@@ -20,6 +20,8 @@ static const struct adreno_board_profile a5_profile = {
 	.highest_bank_bit = 14,
 };
 
+static struct gpu_block a5_pm4, a5_pfp, a5_nowhere;
+
 static void
 a5_put(uint32_t number, uint32_t value)
 {
@@ -116,6 +118,7 @@ a5_start(void)
 	};                      /* CP VSC GRAS RB PC HLSQ VFD VPC UCHE SP TPL1, RBBM_SECVID_TSB */
 	uint32_t wanted = 0, version;
 	uint64_t firmware = 0;
+	vm_offset_t from;
 
 	if (!PE_parse_boot_argn("gpu", &wanted, sizeof(wanted)) || wanted == 0) {
 		return;
@@ -143,9 +146,22 @@ a5_start(void)
 	    !block_new(&core_space, &core_scratch, CORE_SCRATCH_ADDRESS, 4096, PTE_CORE)) {
 		return;
 	}
-	for (uint32_t at = 0; at < A5_FW_SIZE; at += 4096) {
-		if (!space_map(&core_space, A5_PM4_ADDRESS + at, firmware + at, PTE_CORE | PTE_READ_ONLY) ||
-		    !space_map(&core_space, A5_PFP_ADDRESS + at, firmware + 0x10000 + at, PTE_CORE | PTE_READ_ONLY)) {
+	if (!block_new(&core_space, &a5_pm4, A5_PM4_ADDRESS, A5_FW_SIZE, PTE_CORE | PTE_READ_ONLY) ||
+	    !block_new(&core_space, &a5_pfp, A5_PFP_ADDRESS, A5_FW_SIZE, PTE_CORE | PTE_READ_ONLY) ||
+	    !block_new(&core_space, &a5_nowhere, 0, 4096, PTE_CORE)) {
+		return;
+	}
+	from = ml_io_map(firmware, 0x20000);
+	for (uint32_t at = 0; at < A5_FW_SIZE; at += 4) {
+		*(uint32_t *)(a5_pm4.memory + at) = rd(from + at);
+		*(uint32_t *)(a5_pfp.memory + at) = rd(from + 0x10000 + at);
+	}
+	printf("adreno5: microcode: %#x, %#x\n", *(uint32_t *)a5_pm4.memory, *(uint32_t *)a5_pfp.memory);
+	to_memory(a5_pm4.memory, A5_FW_SIZE);
+	to_memory(a5_pfp.memory, A5_FW_SIZE);
+	/* (the core reads at address 0 as it starts, and a fault there stops it: 2 MB of one page of ours) */
+	for (uint32_t at = 4096; at < 0x200000; at += 4096) {
+		if (!space_map(&core_space, at, kvtophys(a5_nowhere.memory), PTE_CORE)) {
 			return;
 		}
 	}
