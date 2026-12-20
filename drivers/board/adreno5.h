@@ -83,6 +83,15 @@ a5_space_on(void)
 	for (int i = 0; i < 1000 && (rd(cb + SMMU_CB_TLBSTATUS) & 1); i++) {
 		spin_us(10);
 	}
+	{       /* boot-arg gpu_actlr=N: the context's auxiliary control (MMU-500: 1 caches what it merges, 2 prefetches) */
+		uint32_t actlr = 0;
+
+		if (PE_parse_boot_argn("gpu_actlr", &actlr, sizeof(actlr))) {
+			printf("adreno5: the SMMU context's ACTLR was %#x", rd(cb + 4));
+			wr(cb + 4, actlr);
+			printf(", is %#x\n", rd(cb + 4));
+		}
+	}
 	wr(cb + SMMU_CB_SCTLR, 7);                      /* AFE, TRE, on; a fault is recorded and the core goes on */
 	if ((rd(cb + SMMU_CB_SCTLR) & 1) == 0 || rd(cb + SMMU_CB_TTBR0) != (uint32_t)root) {
 		printf("adreno5: the SMMU's context does not take our tables\n");
