@@ -15,7 +15,8 @@
 #include "font8x8_basic.h"
 
 #define LINK_BASE	0x20080000UL
-#define FB_BASE		0xa8000000UL	/* LK's continuous-splash buffer */
+#define FB_BASE		0x26000000UL	/* in the low RAM block (out of LK's splash buffer at 0xa8000000): the pipes are pointed
+				 * here, so all RAM from 0x40500000 to 0xe0000000 is XNU's (a hole over the carve-outs) */
 #define FB_W		2048
 #define FB_H		1536
 #define FB_STRIDE	8192
@@ -23,12 +24,14 @@
 #define RGB1		0x01a17000UL
 #define CTL0		0x01a02000UL	/* CTL1 = CTL0 + 0x200 */
 #define PS_HOLD		0x004ab000UL	/* writing 0 resets the SoC (PSCI SYSTEM_RESET is not honoured here) */
-#define PAYLOAD_BASE	0xd0000000UL	/* the loader is built with the same -DPAYLOAD_BASE */
+#define PAYLOAD_BASE	0x24000000UL	/* the loader is built with the same -DPAYLOAD_BASE */
 #define LOADER_DEST	0x30000000UL	/* loader.efi is relocated here */
 #define POOL_BASE	0x31000000UL	/* pages and pool for the loader */
 #define POOL_END	0x40000000UL
-#define WIN_BASE	0x40500000UL	/* the largest System RAM range Linux reports: the only free memory in the map */
-#define WIN_END		0x84700000UL
+#define WIN_BASE	0x40500000UL	/* the free memory in the map: System RAM 0x40500000 - 0xdfffffff given as ONE range; the
+				 * firmware's carve-outs 0x84700000 - 0x8e600000 in it are a hole the kernel leaves alone
+				 * (boot-args memhole_start=0x84000000 memhole_end=0x90000000); the loader takes 0x42000000 - 0xe0000000 */
+#define WIN_END		0xe0000000UL
 #define KICK_MPIDR	0x3
 
 #define EFI_UNSUPPORTED		(EFI_ERROR_BIT | 3)
@@ -421,6 +424,8 @@ static void display_init(void)
 	w32(RGB1 + 0x30, 0x000236ff);
 	w32(RGB0 + 0x34, (unpack & 0x00ffffff) | 0x03000000);	/* UNPACK: 4 components */
 	w32(RGB1 + 0x34, (unpack & 0x00ffffff) | 0x03000000);
+	w32(RGB0 + 0x14, (uint32_t)FB_BASE);		/* SRC0_ADDR: scan out our buffer, not LK's splash */
+	w32(RGB1 + 0x14, (uint32_t)FB_BASE);
 	w32(RGB0 + 0x24, FB_STRIDE);			/* YSTRIDE0 */
 	w32(RGB1 + 0x24, FB_STRIDE);
 	fb_fill(0, 0, FB_W, FB_H, 0);
@@ -518,9 +523,6 @@ static efi_status EFIAPI bs_get_memory_map(uint64_t *size, void *map, uint64_t *
 		at = c[i].end;
 	}
 	d = map_add(d, EfiConventionalMemory, at, WIN_END);
-	d = map_add(d, 0, 0x86800000UL, 0x86c00000UL);	/* small ranges between carve-outs: not offered */
-	d = map_add(d, 0, 0x8e600000UL, 0xa01ff000UL);
-	d = map_add(d, EfiLoaderData, 0xa0400000UL, 0xe0000000UL);	/* framebuffer at 0xa8000000, payload at 0xd0000000 */
 	uint64_t need = (uint64_t)(d - tmp) * sizeof(efi_memory_descriptor);
 	if (desc_size)
 		*desc_size = sizeof(efi_memory_descriptor);

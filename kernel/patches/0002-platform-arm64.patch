@@ -459,6 +459,98 @@ diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
  }
  
  void
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -344,6 +344,14 @@ SECURITY_READ_ONLY_LATE(unsigned long)   real_phys_size;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_base = (vm_map_address_t)0;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;
+ 
++/*
++ * A hole in the RAM given to the kernel (boot-args memhole_start and memhole_end): a board whose RAM is two blocks
++ * with its firmware's carve-outs between them (the Galaxy Tab S2: 0x84700000 - 0x8e600000) gets both, the hole's
++ * pages never handed out (pmap_next_page) nor mapped in the physical aperture. 0, 0: no hole.
++ */
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) gPhysHoleStart = 0;
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) gPhysHoleEnd = 0;
++
+ /**
+  * First physical address freely available to xnu.
+  */
+@@ -1513,6 +1521,23 @@ SECURITY_READ_ONLY_LATE(static unsigned int) ptov_index = 0;
+ #define ROUND_L1(addr) (((addr) + ARM_TT_L1_OFFMASK) & ~(ARM_TT_L1_OFFMASK))
+ #define ROUND_TWIG(addr) (((addr) + ARM_TT_TWIG_OFFMASK) & ~(ARM_TT_TWIG_OFFMASK))
+ 
++static void
++arm_vm_physmap_slide(ptov_table_entry *temp_ptov_table, vm_map_address_t orig_va, vm_size_t len, int pte_prot_APX, unsigned granule);
++
++/* The rest of physical memory, above the kernel's data, into the aperture: as one piece, or as two around the hole. */
++static void
++arm_vm_physmap_rest(ptov_table_entry *temp_ptov_table, boot_args *args, unsigned granule)
++{
++	pmap_paddr_t from = args->topOfKernelData;
++
++	if (gPhysHoleEnd > gPhysHoleStart && gPhysHoleStart > from && gPhysHoleEnd < real_avail_end) {
++		arm_vm_physmap_slide(temp_ptov_table, (from - gPhysBase + gVirtBase), gPhysHoleStart - from, AP_RWNA, granule);
++		arm_vm_physmap_slide(temp_ptov_table, (gPhysHoleEnd - gPhysBase + gVirtBase), real_avail_end - gPhysHoleEnd, AP_RWNA, granule);
++		return;
++	}
++	arm_vm_physmap_slide(temp_ptov_table, (from - gPhysBase + gVirtBase), real_avail_end - from, AP_RWNA, granule);
++}
++
+ static void
+ arm_vm_physmap_slide(ptov_table_entry *temp_ptov_table, vm_map_address_t orig_va, vm_size_t len, int pte_prot_APX, unsigned granule)
+ {
+@@ -1604,8 +1629,7 @@ arm_vm_physmap_init(boot_args *args)
+ 	}
+ 
+ 	// Remainder of physical memory
+-	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+-	    real_avail_end - args->topOfKernelData, AP_RWNA, 0);
++	arm_vm_physmap_rest(temp_ptov_table, args, 0);
+ 
+ 
+ #if HAS_MTE
+@@ -1636,8 +1660,7 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_page_granular_RWNX(end_kern, phystokv(args->topOfKernelData) - end_kern,
+ 	    ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); /* Device Tree (if not locked down), RAM Disk (if present), bootArgs */
+ 
+-	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+-	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
++	arm_vm_physmap_rest(temp_ptov_table, args, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
+ 
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+@@ -1964,6 +1987,20 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	real_avail_end = avail_end;
+ #endif
+ 
++	/* the RAM hole, when the boot-args name one above the kernel's data and below the end of RAM */
++	{
++		uint64_t hole_start = 0, hole_end = 0;
++
++		if (PE_parse_boot_argn("memhole_start", &hole_start, sizeof(hole_start)) &&
++		    PE_parse_boot_argn("memhole_end", &hole_end, sizeof(hole_end)) &&
++		    hole_start < hole_end && !(hole_start & PAGE_MASK) && !(hole_end & PAGE_MASK) &&
++		    hole_start > args->topOfKernelData && hole_end < real_avail_end) {
++			gPhysHoleStart = hole_start;
++			gPhysHoleEnd = hole_end;
++			max_mem_actual -= hole_end - hole_start;
++		}
++	}
++
+ 	/*
+ 	 * Initialize l1 and l2 page table pages :
+ 	 *   map physical memory at the kernel base virtual address
+@@ -2222,7 +2259,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	}
+ 
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+-	max_mem = mem_size;
++	max_mem = mem_size - (gPhysHoleEnd - gPhysHoleStart);     /* the RAM hole is not memory */
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
 diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 --- a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 +++ b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h

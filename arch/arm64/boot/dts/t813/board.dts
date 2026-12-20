@@ -27,7 +27,7 @@
 	};
 	// Known by the framebuffer the shim's GOP reports: LK's continuous-splash buffer, 2048x1536 BGRX after the shim.
 	loader {
-		fb-base = <0xa8000000>;
+		fb-base = <0x26000000>;
 	};
 	boot {
 		fastboot-product = "gts210vewifi";

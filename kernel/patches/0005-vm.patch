@@ -167,6 +167,31 @@ diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  		break;
  	}
  
+@@ -2598,6 +2606,9 @@ extern void patch_low_glo_vm_page_info(void *, void *, uint32_t);
+ #endif
+ 
+ void vm_page_release_startup(vm_page_t mem);
++#if defined(__arm64__)
++extern uint64_t gPhysHoleStart, gPhysHoleEnd;  /* a RAM hole, 0, 0: none (osfmk/arm64/arm_vm_init.c) */
++#endif
+ __mockable void
+ pmap_startup(
+ 	vm_offset_t     *startp,
+@@ -2769,6 +2780,14 @@ pmap_startup(
+ 
+ 		++vm_pages_count;
+ 		vm_page_init(vm_page_get(i), phys_page);
++#if defined(__arm64__)
++		if (ptoa_64(phys_page) >= gPhysHoleStart && ptoa_64(phys_page) < gPhysHoleEnd) {
++			/* in the RAM hole (osfmk/arm64/arm_vm_init.c): kept in vm_pages[] so the array stays linear, marked
++			 * retired so that it is never freed (the release loop below skips it) and never touched */
++			vm_page_get(i)->vmp_error = true;
++			continue;
++		}
++#endif /* __arm64__ */
+ 		if (fillval) {
+ 			fillPage(phys_page, fillval);
+ 		}
 diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
 --- a/osfmk/vm/vm_shared_region.c
 +++ b/osfmk/vm/vm_shared_region.c
