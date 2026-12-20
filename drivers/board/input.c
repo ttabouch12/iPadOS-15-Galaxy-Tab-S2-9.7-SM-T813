@@ -179,6 +179,8 @@ static void
 touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_driver)
 {
 	struct hakios_touch *t;
+	uint32_t unread = 0;
+	int reader = 0;
 
 	hakios_cpufreq_hint();          /* (the interface is about to move: board/cpufreq.c GOV_HINT_MS) */
 
@@ -201,8 +203,27 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	if (from_driver) {
 		count_fingers(type, finger);
 	}
+	/* (nobody has taken the last 16 in 3 s: who should, and what its threads do; at most every 60 s) */
+	{
+		static uint64_t said;
+		uint64_t waited, since;
+
+		absolutetime_to_nanoseconds(t->time - touch_queue[touch_head % TOUCH_QUEUE].time, &waited);
+		absolutetime_to_nanoseconds(t->time - said, &since);
+		if (touch_tail - touch_head > 16 && waited > 3 * NSEC_PER_SEC && (said == 0 || since > 60 * NSEC_PER_SEC)) {
+			extern void ustacks_now(const char *name);
+
+			said = t->time;
+			unread = touch_tail - touch_head;
+			reader = touch_reader;
+			ustacks_now("backboardd");
+		}
+	}
 	lck_mtx_unlock(&touch_lock);
 	wakeup(&touch_queue);
+	if (unread != 0) {
+		printf("hakios-touch: %u records unread, the reader is pid %d (0: nobody has the device open)\n", unread, reader);
+	}
 }
 
 /* when a finger last touched the screen, in absolute time */
