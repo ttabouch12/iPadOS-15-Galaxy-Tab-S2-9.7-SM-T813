@@ -313,7 +313,26 @@ diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
  #include <libkern/OSKextLibPrivate.h>
  #include <vm/vm_kern.h>
  #include <kern/kern_cdata.h>
-@@ -1368,6 +1371,13 @@ wait_while_mp_kdp_trap(bool check_SIGPdebug)
+@@ -155,6 +158,9 @@ extern uint8_t          last_hwaccess_type; /* 0 : read, 1 : write. */
+ extern uint8_t          last_hwaccess_size;
+ extern uint64_t         last_hwaccess_paddr;
+ #if HAS_SPTM_SYSCTL
++/* hakios: boot-arg panic_stackshot=0: a panic without the stacks of every thread */
++static TUNABLE(uint32_t, hakios_panic_stackshot, "panic_stackshot", 1);
++
+ extern bool             disarm_protected_io;
+ extern bool             disarm_protected_io_ever;
+ #endif /* HAS_SPTM_SYSCTL */
+@@ -776,6 +782,8 @@ do_print_all_panic_info(const char *message, uint64_t panic_options, const char
+ 		panic_info->eph_panic_flags |= EMBEDDED_PANIC_HEADER_FLAG_STACKSHOT_FAILED_NESTED;
+ 		panic_info->eph_other_log_offset = PE_get_offset_into_panic_region(debug_buf_ptr);
+ 		paniclog_append_noflush("!! panicked during stackshot, skipping panic stackshot !!\n");
++	} else if (!hakios_panic_stackshot) {
++		/* (a log in a small ring keeps the panic's words, not the snapshot's bytes) */
+ 	} else {
+ 		/* Align the stackshot buffer to an 8-byte address (especially important for armv7k devices) */
+ 		debug_buf_ptr += (8 - ((uintptr_t)debug_buf_ptr % 8));
+@@ -1368,6 +1376,13 @@ wait_while_mp_kdp_trap(bool check_SIGPdebug)
  			found_SIGPdebug = true;
  			break;
  		}

@@ -1390,6 +1390,15 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
  
  /*
   * Jetsam Page Shortage Thresholds (PSTs):
+@@ -2950,7 +2950,7 @@ memstat_update_priority_locked(proc_t p,
+ 	    !(_memstat_proc_is_managed(p) && !_memstat_proc_has_priority_assertion(p)) &&
+ 	    !_memstat_proc_can_use_entitled_range(p)) {
+ 		priority = JETSAM_PRIORITY_BACKGROUND;
+-		memorystatus_log_error("memorystatus: %s [%d] is neither "
++		memorystatus_log_debug("memorystatus: %s [%d] is neither "
+ 		    "clean (0x%x) nor assertion-less (0x%x) and cannot "
+ 		    "therefore be idle - overriding to pri %d\n",
+ 		    proc_best_name(p), proc_getpid(p), p->p_memstat_dirty,
 diff --git a/bsd/kern/kern_memorystatus_internal.h b/bsd/kern/kern_memorystatus_internal.h
 --- a/bsd/kern/kern_memorystatus_internal.h
 +++ b/bsd/kern/kern_memorystatus_internal.h
