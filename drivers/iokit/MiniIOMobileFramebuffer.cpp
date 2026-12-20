@@ -186,6 +186,7 @@ static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
  */
 static TUNABLE(uint32_t, gThreads, "fb_threads", 4);
+extern "C" volatile uint32_t hakios_frames_shown;      /* drivers/board/input.c: tour() */
 /*
  * Boot-arg fb_yuv=1: a swap layer of two planes ('420f', '420v': a video's frames, the camera's preview) is drawn as
  * well, under the others, and the four-byte layers drawn after it in that swap are laid over it by their alpha
@@ -2039,6 +2040,7 @@ IOMobileFramebuffer::copyBackBuffer(void)
 	if (fBackBuffer == NULL || !fGraphics) {
 		return;
 	}
+	hakios_frames_shown++;
 	if (fThreads <= 1 || fHelpersStarted + 1 < fThreads) {
 		bool timely = scanWaitRows(0, (int32_t) fPanelHeight, fScanTarget);
 

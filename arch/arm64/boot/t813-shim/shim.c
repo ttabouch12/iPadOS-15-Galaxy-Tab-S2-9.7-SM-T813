@@ -490,6 +490,24 @@ static void sd_power(void)
 	say("    LDO 12 status, range, voltage, enable ", v[1][0] << 24 | v[1][1] << 16 | v[1][2] << 8 | v[1][3]);
 }
 
+/* the panel's picture into the RAM console, for whoever was not there to see it: every 8th pixel of every 8th row, four
+ * bits a colour, two characters a pixel ('0' + 6 bits); D:\ios-port\shim\shot.py makes a PNG of it */
+static void screen_shot(void)
+{
+#ifdef SHOT
+	note("SHOT<");
+	for (uint32_t y = 4; y < FB_H; y += 8) {
+		for (uint32_t x = 4; x < FB_W; x += 8) {
+			uint32_t p = r32(FB_BASE + (uint64_t)y * FB_STRIDE + x * 4);
+			uint32_t v = (p >> 20 & 15) << 8 | (p >> 12 & 15) << 4 | (p >> 4 & 15);
+			ramlog_putc('0' + (v >> 6)); ramlog_putc('0' + (v & 63));
+		}
+		ramlog_putc('\n');
+	}
+	note(">SHOT");
+#endif
+}
+
 /* on the refresher core, when its frame limit (kick_frames[1]) is reached: the run is over, back to TWRP */
 void kick_return(void)
 {
@@ -515,6 +533,7 @@ void kick_return(void)
 		}
 	}
 	kernel_log_dump();
+	screen_shot();
 	reboot_to_twrp();
 }
 
@@ -1214,8 +1233,12 @@ static uint32_t a72_supply(uint32_t uv)
 	delay_us(200);
 	return FTS_UV(v);
 }
+#include "rpm.c"
 #include "gpu_probe.c"
 #include "gpu_cp.c"
+#ifdef WIFI_PROBE
+#include "wifi_probe.c"
+#endif
 #ifdef CCTEST
 #include "cct.c"
 #endif
@@ -1265,7 +1288,11 @@ void shim_main(uint64_t dtb, uint64_t here)
 	say("  refresher core 3: CPU_ON returned ", on);
 	say("  refresher frames after 50 ms: ", kick_frames);
 #ifdef CCTEST
+#ifdef WIFI_PROBE
+	wifi_probe(); reboot_to_twrp();
+#endif
 	kick_frames_limit = 90 * 60;
+	rpm_fast();
 #ifndef NOCCT
 	cct_run();
 #endif
@@ -1281,6 +1308,7 @@ void shim_main(uint64_t dtb, uint64_t here)
 #endif
 
 #ifdef GPU_ON
+	rpm_fast();				/* the buses: the GPU reaches memory over the SysMM NoC, left at 185 MHz */
 	gpu_probe();				/* its power and clocks; XNU's driver (gpu=1 gpu_fw=0x21830000) does the rest */
 	gpu_smmu_secure();
 	gpu_firmware();

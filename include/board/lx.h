@@ -55,6 +55,10 @@ unsigned lx_os_option(const char *name);
 /* Physical radio model: 0 WCN6750/AHB, 1 WCN6855 HW2.0/PCIe. */
 unsigned lx_os_radio_model(void);
 /* a file the driver asks for by the name Linux has for it, in place: 0, or an errno (ENOENT) */
+int	 lx_os_sdio_start(void);	/* (board/sdio.c) the Wi-Fi chip on SDIO powered and spoken to; 0, or an errno */
+int	 lx_os_sdio_byte(int write, unsigned function, unsigned address, unsigned char in, unsigned char *out);
+int	 lx_os_sdio_data(int write, unsigned function, unsigned address, int increment, void *data, unsigned long length, unsigned block);
+int	 lx_os_sdio_asks(void);	/* its interrupt, looked at */
 int	 lx_os_firmware(const char *name, const void **data, unsigned long *size);
 /* the processor that runs the radio's firmware: started, and up when this returns; 0 or an errno */
 int	 lx_os_rproc_boot(void);

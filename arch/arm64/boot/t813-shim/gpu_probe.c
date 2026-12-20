@@ -4,6 +4,7 @@
  * allows up to 865 mV (CPR ceiling 865 mV); nothing above that is set here.
  */
 #define GCC(o)		(0x01800000UL + (o))
+#define GPLL4_ST	0x24024
 #define GPU_REG(d)	(0x01c00000UL + (d) * 4UL)
 static int gpu_poll(uintptr_t a, uint32_t mask, uint32_t want)
 {
@@ -16,6 +17,44 @@ static int gpu_branch(const char *name, uint32_t off)
 	int ok = gpu_poll(GCC(off), 1u << 31, 0);
 	say(name, (uint64_t)(uint32_t)ok << 32 | r32(GCC(off)));
 	return ok;
+}
+/*
+ * Faster, once it is known to live (GPU_MHZ: 300, 480 or 600, all from GPLL4, 1200 MHz, source 5). The voltage first: the CPR's
+ * ceiling of that corner (msm8976-regulator.dtsi: 950, 1110, 1165 mV), never above VDD_MX; then the memories' timing for the
+ * higher corners (mem-acc, TCSR 0x01944130 bits 1:0 = 1), if the firmware lets us; then the clock.
+ */
+#ifndef GPU_MHZ
+#define GPU_MHZ 200
+#endif
+static void gpu_faster(uint32_t mhz)
+{
+	uint32_t uv = mhz >= 600 ? 1165000 : mhz >= 480 ? 1110000 : 950000, half = mhz >= 600 ? 3 : mhz >= 480 ? 4 : 7, acc;
+	uint32_t target = (uv - 80000) / 5000;
+	uint64_t isr;
+	uint8_t v = 0;
+
+	if (mhz != 300 && mhz != 480 && mhz != 600) return;
+	if (spmi_read(5, 0x2041, &v) || (s6_raw & 0xff) < target) { note("gpu: no voltage for more"); return; }
+	while (v < target) {
+		v = target - v > 5 ? v + 5 : target;
+		if (spmi_write(5, 0x2041, v)) { note("gpu: S5 takes no more"); return; }
+		delay_us(100);
+	}
+	spmi_write(5, 0x2045, 0x80);				/* forced PWM */
+	delay_us(200);
+	acc = r32(0x01944130);
+	w32(0x01944130, (acc & ~3u) | 1);
+	__asm__ volatile("dsb sy; isb; mrs %0, isr_el1" : "=r"(isr));
+	say("gpu: mem-acc was, is ", (uint64_t)acc << 32 | r32(0x01944130)); say("gpu: ISR after it ", isr);
+	w32(GCC(0x45000), r32(GCC(0x45000)) | 1u << 5);
+	if (!gpu_poll(GCC(GPLL4_ST), 1u << 17, 1u << 17)) { say("gpu: GPLL4 is not on ", r32(GCC(GPLL4_ST))); return; }
+	w32(GCC(0x59004), 5u << 8 | half);
+	w32(GCC(0x59000), r32(GCC(0x59000)) | 1);
+	int ok = gpu_poll(GCC(0x59000), 1, 0);
+	say("gpu: MHz ", mhz); say("gpu: clock taken ", (uint64_t)(uint32_t)ok << 32 | r32(GCC(0x59004))); say("gpu: S5 vset ", v);
+	say("gpu: core clock measured, kHz ", gcc_measure(0x1ea) / 1000); say("gpu: gmem clock, kHz ", gcc_measure(0x1f0) / 1000);
+	say("gpu: bimc_gfx, kHz ", gcc_measure(0x2d) / 1000); say("gpu: tcu, kHz ", gcc_measure(0x53) / 1000); say("gpu: tbu, kHz ", gcc_measure(0x52) / 1000);
+	say("gpu: SMMU CB0 ACTLR, sACR ", (uint64_t)r32(0x01f08004) << 32 | r32(0x01f00010));
 }
 static void gpu_probe(void)
 {
@@ -71,4 +110,5 @@ static void gpu_probe(void)
 	uint32_t b = r32(GPU_REG(0x4d2));
 	say("gpu: always-on counter ", (uint64_t)a << 32 | b);
 	note(a != b ? "gpu: ALIVE" : "gpu: the counter stands still");
+	if (a != b) gpu_faster(GPU_MHZ);
 }

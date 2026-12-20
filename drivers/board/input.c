@@ -346,13 +346,62 @@ static const struct cdevsw touch_cdevsw = {
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
+/*
+ * Boot-arg tour=N: from second N on nobody needs to be at the tablet to see how smooth it is: the home button, then
+ * the home screen's pages swiped to and fro, and for each swipe how many frames the display has shown.
+ */
+volatile uint32_t hakios_frames_shown;         /* (MiniIOMobileFramebuffer.cpp) */
+
+static void
+tour_swipe(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+	uint32_t before = hakios_frames_shown;
+
+	touch_post(HAKIOS_TOUCH_DOWN, 0, x0, y0, false);
+	for (int i = 1; i <= 24; i++) {
+		delay_for_interval(8, NSEC_PER_MSEC);
+		touch_post(HAKIOS_TOUCH_MOVE, 0, x0 + ((int)x1 - (int)x0) * i / 24, y0 + ((int)y1 - (int)y0) * i / 24, false);
+	}
+	touch_post(HAKIOS_TOUCH_UP, 0, x1, y1, false);
+	delay_for_interval(308, NSEC_PER_MSEC);
+	printf("tour: %u frames in half a second\n", hakios_frames_shown - before);
+	delay_for_interval(900, NSEC_PER_MSEC);
+}
+
+static void
+tour_home(void)
+{
+	touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_HOME, 0, 0, false);
+	delay_for_interval(80, NSEC_PER_MSEC);
+	touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_HOME, 0, 0, false);
+	delay_for_interval(1500, NSEC_PER_MSEC);
+}
+
+static void
+tour(void *after, __unused wait_result_t w)
+{
+	delay_for_interval((uint32_t)(uintptr_t)after, NSEC_PER_SEC);
+	tour_home();
+	tour_home();
+	for (;;) {
+		tour_swipe(52000, 30000, 10000, 30000);
+		tour_swipe(10000, 30000, 52000, 30000);
+	}
+}
+
 void
 hakios_input_init(void)
 {
+	uint32_t after = 0;
+	thread_t thread;
 	int major = cdevsw_add(-1, &touch_cdevsw);
 
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-touch") == NULL) {
 		printf("hakios-touch: cannot create the device\n");
 	}
 	exit_call = thread_call_allocate(exit_hold_elapsed, NULL);
+	if (PE_parse_boot_argn("tour", &after, sizeof(after)) && after != 0 &&
+	    kernel_thread_start(tour, (void *)(uintptr_t)after, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
 }
