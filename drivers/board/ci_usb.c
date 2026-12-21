@@ -58,9 +58,9 @@ extern int hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask);
 #define ENDPTCTRL(n)    (0x1c0 + 4 * (n))
 /* Qualcomm's, beside them (ci_hdrc_msm.c, from base + 0x200) */
 #define HS_PHY_CTRL     0x240
-#define HS_PHY_AHB_MODE 0x298
-#define HS_PHY_GENCONFIG 0x29c
-#define HS_PHY_GENCONFIG_2 0x2a0
+#define HS_PHY_AHB_MODE 0x098     /* this controller: msm_hsusb_hw.h USB_AHBMODE (0x298 is the newer layout) */
+#define HS_PHY_GENCONFIG 0x09c    /* USB_GENCONFIG */
+#define HS_PHY_GENCONFIG_2 0x0a0  /* USB_GENCONFIG2: SESS_VLD_CTRL_EN bit 7 */
 
 #define CMD_RS          (1u << 0)
 #define CMD_RST         (1u << 1)
