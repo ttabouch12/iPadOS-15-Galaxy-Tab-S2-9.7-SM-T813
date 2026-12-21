@@ -2723,10 +2723,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 
 			absolutetime_to_nanoseconds(fSecStart, &start_ms);
 			start_ms /= NSEC_PER_MSEC;
-			IOLog("fps: %llu.%03llu: %u frames, %u.%u a second while moving (%u in %llu ms), longest %u ms, %u over 20 ms, %u over 34\n",
+			IOLog("fps: %llu.%03llu: %u frames, %u.%u a second while moving (%u in %llu ms), longest %u ms, %u over 20 ms, %u over 34, turned %u\n",
 			    start_ms / 1000, start_ms % 1000, fSecFrames, moving_us ? (uint32_t) (fSecMovingFrames * 1000000ull / moving_us) : 0,
 			    moving_us ? (uint32_t) (fSecMovingFrames * 10000000ull / moving_us % 10) : 0, fSecMovingFrames, moving_us / 1000,
-			    fSecLongest, fSecLate, fSecLate2);
+			    fSecLongest, fSecLate, fSecLate2, gT813Turned);
 		}
 		fSecStart = began;
 		fSecMoving = 0;
