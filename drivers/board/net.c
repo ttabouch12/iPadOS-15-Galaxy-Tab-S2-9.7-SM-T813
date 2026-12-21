@@ -437,3 +437,39 @@ hakios_net_init(void)
 	PE_parse_boot_argn("net_names", &net_names, sizeof(net_names));
 	hakios_virtio_net_init();
 }
+
+/*
+ * An IPv4 address for en<unit>, set from the kernel through a socket of its own as ifconfig would (USB networking:
+ * board/ci_usb.c gives en1 192.168.7.2/24 when the computer takes the function). 0, or an errno.
+ */
+#include <sys/kpi_socket.h>
+#include <sys/sockio.h>
+#include <netinet/in_var.h>
+
+int hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask);
+int
+hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask)
+{
+	struct net_if *n = net_if_unit(unit);
+	struct in_aliasreq r;
+	socket_t so = NULL;
+	errno_t error;
+
+	if (n == NULL) {
+		return ENXIO;
+	}
+	bzero(&r, sizeof(r));
+	snprintf(r.ifra_name, sizeof(r.ifra_name), "%s%u", ifnet_name(n->ifp), ifnet_unit(n->ifp));
+	r.ifra_addr.sin_len = r.ifra_mask.sin_len = r.ifra_broadaddr.sin_len = sizeof(struct sockaddr_in);
+	r.ifra_addr.sin_family = r.ifra_mask.sin_family = r.ifra_broadaddr.sin_family = AF_INET;
+	r.ifra_addr.sin_addr.s_addr = htonl(address);
+	r.ifra_mask.sin_addr.s_addr = htonl(mask);
+	r.ifra_broadaddr.sin_addr.s_addr = htonl((address & mask) | ~mask);
+	(void)ifnet_set_flags(n->ifp, IFF_UP, IFF_UP);
+	if ((error = sock_socket(PF_INET, SOCK_DGRAM, 0, NULL, NULL, &so)) != 0) {
+		return error;
+	}
+	error = sock_ioctl(so, SIOCAIFADDR, &r);
+	sock_close(so);
+	return error;
+}

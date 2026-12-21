@@ -337,7 +337,8 @@ setup(void)
 				if (!u.link) {
 					u.link = true;
 					hakios_net_link_state_unit(UNIT, true);
-					say("usb: the computer has taken the network function (NCM): en1 up\n");
+					say("usb: the computer has taken the network function (NCM): en1 up, 192.168.7.2: %d\n",
+					    hakios_net_set_ipv4(UNIT, 0xc0a80702u, 0xffffff00u));
 				}
 			}
 		}
