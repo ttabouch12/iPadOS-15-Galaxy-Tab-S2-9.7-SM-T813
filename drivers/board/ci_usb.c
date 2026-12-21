@@ -123,8 +123,8 @@ static const uint8_t cfg_desc[86] = {
 	7, 5, 0x82, 0x03, 16, 0, 9,                             /* notify: interrupt IN */
 	9, 4, 1, 0, 0, 0x0a, 0x00, 0x01, 0,                     /* data alt 0 */
 	9, 4, 1, 1, 2, 0x0a, 0x00, 0x01, 0,                     /* data alt 1 */
-	7, 5, 0x81, 0x02, 0x00, 0x02, 0,                        /* bulk IN 512 */
-	7, 5, 0x01, 0x02, 0x00, 0x02, 0,                        /* bulk OUT 512 */
+	7, 5, 0x81, 0x02, 0x40, 0x00, 0,                        /* bulk IN 64: full speed (usb_fs, the default) */
+	7, 5, 0x01, 0x02, 0x40, 0x00, 0,                        /* bulk OUT 64 */
 };
 static const char *const strings[] = { NULL, "HakiOS", "Galaxy Tab S2 iPadOS (USB NCM)", "T813", "02005E77EE01" };
 static const uint8_t our_mac[6] = { 0x02, 0x00, 0x5e, 0x77, 0xee, 0x02 };
@@ -223,8 +223,8 @@ notify(void)
 static void
 endpoints_on(void)
 {
-	qh_setup(EP_DATA, false, 512, false);
-	qh_setup(EP_DATA, true, 512, false);
+	qh_setup(EP_DATA, false, 64, false);
+	qh_setup(EP_DATA, true, 64, false);
 	qh_setup(EP_NOTIFY, true, 16, false);
 	/* bulk both ways, toggles reset; interrupt IN */
 	uw(ENDPTCTRL(EP_DATA), 1u << 7 | 1u << 6 | 2u << 2 | 1u << 23 | 1u << 22 | 2u << 18);
@@ -441,7 +441,7 @@ transmit(mbuf_t packet, size_t length)
 		return false;
 	}
 	mbuf_copydata(packet, 0, length, b + 28);
-	if (total % 512 == 0) {
+	if (total % 64 == 0) {
 		b[total++] = 0;                                 /* (instead of a zero-length packet) */
 	}
 	le32(b, 0x484d434eu); le16(b + 4, 12); le16(b + 6, u.ntb_seq++); le16(b + 8, (uint16_t)total); le16(b + 10, 12);
