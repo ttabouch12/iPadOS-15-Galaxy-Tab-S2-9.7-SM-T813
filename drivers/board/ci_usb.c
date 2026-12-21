@@ -344,6 +344,9 @@ setup(void)
 					hakios_net_link_state_unit(UNIT, true);
 					say("usb: the computer has taken the network function (NCM): en1 up, 192.168.7.2: %d\n",
 					    hakios_net_set_ipv4(UNIT, 0xc0a80702u, 0xffffff00u));
+					/* (and 169.254.7.2/16: a Windows computer gives itself 169.254.x.y there with no DHCP, so it
+					 * reaches the tablet without anyone setting an address as administrator) */
+					say("usb: also 169.254.7.2/16: %d\n", hakios_net_set_ipv4(UNIT, 0xa9fe0702u, 0xffff0000u));
 				}
 			}
 		}
@@ -525,10 +528,11 @@ controller_start(void)
 	 * (PTS 3, serial): the PHY was never spoken to and the host saw nothing (t3_usb 21.12) */
 	uw(PORTSC, (ur(PORTSC) & ~(3u << 30)) | 2u << 30);
 	{
-		uint32_t fs = 0;
+		uint32_t fs = 1;
 
-		/* boot-arg usb_fs=1: full speed only (PORTSC PFSC): high speed primed the answer and never sent it (t3 21.12) */
-		if (PE_parse_boot_argn("usb_fs", &fs, sizeof(fs)) && fs != 0) {
+		/* full speed only (PORTSC PFSC), usb_fs=0 to try high speed: there the answer was primed and never sent (t3 21.12) */
+		(void)PE_parse_boot_argn("usb_fs", &fs, sizeof(fs));
+		if (fs != 0) {
 			uw(PORTSC, ur(PORTSC) | 1u << 24);
 		}
 	}
