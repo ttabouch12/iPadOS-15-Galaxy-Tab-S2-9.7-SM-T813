@@ -515,6 +515,8 @@ controller_start(void)
 	/* "PHY won't pull D+ high unless it detects Vbus valid" (phy-msm-usb.c): VBUS sensed by the PMIC, not the PHY, so
 	 * MISC_A's VBUSVLDEXTSEL | VBUSVLDEXT (ULPI 0x96, set register 0x97) tell it VBUS is there (t3_usb: CCS 0, no reset) */
 	ok &= ulpi_write(0x97, 0x03);
+	/* OTG Control read 0x07 (D+ and D- pull-downs on, as a host's): a device's D+ pull-up is not seen over them; off (clear 0x0c) */
+	ok &= ulpi_write(0x0c, 0x06);
 	say("usb: controller %#x (id), PHY tuned %s, PORTSC %#x\n", ur(0x000), ok ? "" : "PARTLY (the ULPI viewport did not answer)",
 	    ur(PORTSC));
 	bzero(u.dma, DMA_SIZE);
