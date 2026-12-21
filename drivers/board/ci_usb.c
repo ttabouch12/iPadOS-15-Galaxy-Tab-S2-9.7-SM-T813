@@ -304,6 +304,11 @@ setup(void)
 	uint8_t type = s[0], req = s[1];
 	uint16_t value = rd16(s + 2), index = rd16(s + 4), length = rd16(s + 6);
 	bool in = (type & 0x80) != 0;
+	static unsigned told;
+
+	if (told++ < 24) {      /* (the first requests of the computer: what it asks, t3_usb) */
+		say("usb: setup %02x %02x value %#x index %#x length %u\n", type, req, value, index, length);
+	}
 
 	if ((type & 0x60) == 0x20) {
 		ok = ncm_request(req, value, length, d, &n);
