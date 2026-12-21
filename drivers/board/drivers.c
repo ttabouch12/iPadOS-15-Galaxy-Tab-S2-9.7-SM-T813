@@ -27,7 +27,8 @@
 
 extern void hakios_sdio_init(void);
 extern void hakios_battery_guard_init(void);
-extern void hakios_ci_usb_init(void);              /* board/ci_usb.c */      /* board/battery_guard.c */             /* board/sdio.c */
+extern void hakios_ci_usb_init(void);
+extern void hakios_snd_probe(void);              /* board/ci_usb.c */      /* board/battery_guard.c */             /* board/sdio.c */
 
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
@@ -137,6 +138,7 @@ hakios_drivers_init(void)
 	}
 	hakios_net_init();             /* en0, if something carries its frames */
 	hakios_ci_usb_init();          /* boot-arg usb_net=1: the Tab S2 USB port as a network adapter (en1) */
+	hakios_snd_probe();            /* boot-arg snd_probe=1|2: is the Tab S2's codec there, is LPASS reachable */
 	if (CONFIG_ADRENO_A6XX) {
 		hakios_adreno_init();  /* boot-arg adreno=N: the GPU */
 	}
