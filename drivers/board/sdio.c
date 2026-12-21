@@ -29,6 +29,7 @@
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
 extern int hakios_lx_start(void);               /* board/lx.c */
+extern void hakios_wifi_join_given(void);        /* board/wifi.c */
 void hakios_sdio_init(void);
 int hakios_sdio_start(void);
 
@@ -86,7 +87,13 @@ static void
 wifi_thread(void *after, __unused wait_result_t w)
 {
 	delay_for_interval((uint32_t)(uintptr_t)after, NSEC_PER_SEC);
-	say("sdio: the Wi-Fi driver's start returns %d\n", hakios_lx_start());
+	uint32_t scan = 0;
+	int ret = hakios_lx_start();
+
+	say("sdio: the Wi-Fi driver's start returns %d\n", ret);
+	if (ret == 0 && !(PE_parse_boot_argn("wifi_scan", &scan, sizeof(scan)) && scan != 0)) {
+		hakios_wifi_join_given();       /* fw/network of the small image, if there is one; else Settings asks */
+	}
 }
 
 /* boot-arg wifi_sdio=N: the Wi-Fi driver (Linux's ath10k, kernel/lx/build10.sh) started N seconds after the kernel */

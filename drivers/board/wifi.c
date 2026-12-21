@@ -4029,6 +4029,14 @@ join_given(uint64_t began)
 	kfree_data(state, sizeof(*state));
 }
 
+/* The Tab S2's driver (board/sdio.c) once its station is offered: the network of fw/network, as wifi=1 joins it. */
+void hakios_wifi_join_given(void);
+void
+hakios_wifi_join_given(void)
+{
+	join_given(now_us());
+}
+
 /*
  * wifi=1: the whole of it on a thread of its own, so that the system starts meanwhile (the
  * firmware's calibration alone takes seven seconds). The steps that only look are left out.
