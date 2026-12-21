@@ -3178,6 +3178,22 @@ surfaceSyncWithGPU(MiniIOSurface * s)
 	s->cpuSynced = fence;
 }
 
+/*
+ * For the display's driver, before it reads a surface the GPU has drawn: lines of it this processor's cache still holds
+ * from the frame before go, so that the rows read are the GPU's (since the GPU's drawing no longer pushes the surface out
+ * of the cache before each submission, BoardGPU.cpp: gpuSeeds). Without it the panel showed parts of older frames.
+ */
+void
+MiniIOSurfaceForCPU(MiniIOSurface * s)
+{
+	const uint32_t fence = s->drawn;
+
+	if (fence != 0 && fence != s->cpuSynced && s->kpixels != NULL) {
+		surfaceMemoryWriteBack(s->kpixels, (vm_size_t) s->info.allocSize);
+		s->cpuSynced = fence;
+	}
+}
+
 IOReturn
 IOSurfaceRootUserClient::trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
 {

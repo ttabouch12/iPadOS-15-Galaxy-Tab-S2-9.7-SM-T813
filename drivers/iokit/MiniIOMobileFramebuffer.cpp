@@ -2794,6 +2794,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				PE_initialize_console(NULL, kPEReleaseScreen);
 			}
 			OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
+			MiniIOSurfaceForCPU(s);
 			if (layer == 0 && turnsDirect(swap, surfaces)) {
 				fDirect = s->pixels();
 				fDirectRow = s->info.bytesPerRow;
