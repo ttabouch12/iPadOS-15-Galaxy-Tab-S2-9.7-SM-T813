@@ -104,6 +104,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/gpio_keys.c	standard
 +bsd/dev/board/sdhci.c	standard
 +bsd/dev/board/sdio.c	standard
++bsd/dev/board/battery_guard.c	standard
 +bsd/dev/board/var_ram.c	standard
 +bsd/dev/board/cputop.c	standard
 +bsd/dev/board/buttons.c	standard

@@ -25,7 +25,8 @@
 #include "kconfig.h"                    /* (the configuration: CONFIG_NAME 1 or 0, tools/gen_headers.py) */
 #include "log.h"
 
-extern void hakios_sdio_init(void);             /* board/sdio.c */
+extern void hakios_sdio_init(void);
+extern void hakios_battery_guard_init(void);      /* board/battery_guard.c */             /* board/sdio.c */
 
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
@@ -121,6 +122,7 @@ hakios_drivers_init(void)
 	if (CONFIG_QCOM_BUTTONS) {
 		hakios_buttons_init();  /* boot-arg buttons=1: the power and volume keys */
 	}
+	hakios_battery_guard_init();    /* the Galaxy Tab S2: into TWRP when the battery runs low */
 	hakios_sdhci_init();            /* boot-arg sd=1: that tablet's eMMC partition and microSD card */
 	hakios_gpio_keys_init();        /* boot-arg gpio_keys=1: the Galaxy Tab S2's keys */
 	if (CONFIG_QCOM_RTC) {
