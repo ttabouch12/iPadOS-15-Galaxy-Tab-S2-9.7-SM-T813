@@ -115,7 +115,11 @@ charger_setup(void)
 		dev_write(&chg_bus, CHG_ADDRESS, 0x0c, (uint8_t)((was[0] & ~0x07) | 0x05));                   /* CNTL: charging on */
 		gpio_output(CHG_ENABLE_PIN, false, 0, 2);
 	}
-	(void)dev_read(&chg_bus, CHG_ADDRESS, 0x0c, now, 8);
+	if (!dev_read(&chg_bus, CHG_ADDRESS, 0x0c, now, 8) || (input != 0 && (now[4] & 0x1f) != (4350 - 4120) / 10)) {
+		/* the float voltage is what keeps the cell from overcharge: unconfirmed, charging stays off (nCHG_EN high) */
+		gpio_output(CHG_ENABLE_PIN, true, 0, 2);
+		say("battery: the charger's float voltage did not read back as 4350 mV: CHARGING OFF\n");
+	}
 	say("battery: the charger's registers 0x0c-0x13 were %02x %02x %02x %02x %02x %02x %02x %02x, now %02x %02x %02x %02x %02x %02x %02x %02x "
 	    "(input %u mA)\n", was[0], was[1], was[2], was[3], was[4], was[5], was[6], was[7], now[0], now[1], now[2], now[3], now[4], now[5],
 	    now[6], now[7], input);
