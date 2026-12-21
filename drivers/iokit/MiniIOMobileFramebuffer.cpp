@@ -267,6 +267,9 @@ static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
 static TUNABLE(uint32_t, gFlipT813, "fb_flip_t813", 0);
 static bool gT813;
 static volatile uint32_t * gT813Pipe2;           /* (RGB1: flushAddress()) */
+/* the shim's refresher's mailbox (kick_pa + 8, start.S kick_flip): an address put there is latched by the refresher right
+ * before its next start, never during a transfer (a flush of ours could land in one: torn frames); 0 again once taken */
+static volatile uint32_t * gT813Mail;
 extern "C" volatile uint64_t hakios_fb_turned;  /* board/input.c: kern.hakios.fb_turned */
 static uint32_t gT813Turned;                    /* frames shown turned by the GPU */
 #define T813_RGB0               0x01a15000u
@@ -1139,6 +1142,18 @@ IOMobileFramebuffer::flipStartT813(void)
 	    fPanelHeight > fPanelWidth ? fPanelWidth : fPanelHeight) != 0;     /* (the GPU-turned frames: 2048 x 1536) */
 	gT813Pipe2 = fPipe2Regs;
 	gT813 = true;
+	{
+		uint32_t pa = 0;
+		vm_offset_t page;
+
+		if (PE_parse_boot_argn("kick_pa", &pa, sizeof(pa)) && pa != 0 && (pa & 0xfff) <= 0xff0 &&
+		    (page = ml_io_map(pa & ~0xfffu, 0x1000)) != 0) {
+			gT813Mail = (volatile uint32_t *) (page + (pa & 0xfff) + 8);
+			*gT813Mail = 0;
+		}
+		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): flips %s\n", gT813Mail != NULL ?
+		    "handed to the refresher, latched just before its start" : "flushed by us (no kick_pa): may tear");
+	}
 	IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): %u buffers at %#llx %#llx %#llx, both halves' pipes at the refresher's kick\n",
 	    count, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1], (unsigned long long) (count > 2 ? fFlipPhys[2] : 0));
 }
@@ -1406,7 +1421,7 @@ IOMobileFramebuffer::flipSettle(void)
 
 		for (uint32_t waited = 0; waited < 250 && !taken; waited++) {          /* (25 ms: three refreshes) */
 			hakios_mmio_watch("ctl0 CTL_FLUSH (flipSettle)", fCtlPhys + CTL_FLUSH);
-			taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
+			taken = gT813Mail != NULL ? *gT813Mail == 0 : (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
 			hakios_mmio_watch(NULL, 0);
 			if (!taken) {
 				delay_for_interval(100, NSEC_PER_USEC);
@@ -1479,6 +1494,11 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
     uint32_t intf)
 {
 	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
+	if (gT813 && gT813Mail != NULL) {
+		*gT813Mail = (uint32_t) address;
+		__builtin_arm_dsb(0xf);
+		return;
+	}
 	if (gT813) {
 		pipe[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
 		gT813Pipe2[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
