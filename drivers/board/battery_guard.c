@@ -79,7 +79,7 @@ spmi_chnl(unsigned sid, unsigned periph)
 	unsigned ppid = (sid & 0xf) << 8 | (periph & 0xff);
 
 	for (int c = 0; c < 512; c++) {
-		if (((r32(core + 0x800 + 4 * (uint64_t)c) >> 8) & 0xfff) == ppid) {
+		if (((rd(core + 0x800 + 4 * (uint64_t)c) >> 8) & 0xfff) == ppid) {
 			return c;
 		}
 	}
@@ -90,7 +90,7 @@ static int
 spmi_wait(vm_offset_t chan)
 {
 	for (int i = 0; i < 100000; i++) {
-		uint32_t s = r32(chan + 0x08);
+		uint32_t s = rd(chan + 0x08);
 
 		if (s & 1) {
 			return (s & 0xe) ? -1 : 0;
@@ -111,15 +111,15 @@ spmi_rw(bool write, unsigned addr, uint8_t *v)
 	}
 	if (write) {
 		chan = chnls + 0x8000UL * (uint64_t)c;
-		w32(chan + 0x10, *v);
-		w32(chan + 0x00, (addr & 0xff) << 4);
+		wr(chan + 0x10, *v);
+		wr(chan + 0x00, (addr & 0xff) << 4);
 	} else {
 		chan = obsrvr + 0x8000UL * (uint64_t)c;
-		w32(chan + 0x00, 1u << 27 | (addr & 0xff) << 4);
+		wr(chan + 0x00, 1u << 27 | (addr & 0xff) << 4);
 	}
 	int rc = spmi_wait(chan);
 	if (rc == 0 && !write) {
-		*v = (uint8_t)r32(chan + 0x18);
+		*v = (uint8_t)rd(chan + 0x18);
 	}
 	return rc;
 }
@@ -138,7 +138,7 @@ restart_into_twrp(void)
 		say("battery: cannot restart into TWRP: nothing mapped\n");
 		return;
 	}
-	w32(imem + 0x65c, 0x77665502);                  /* (LK: "boot recovery") */
+	wr(imem + 0x65c, 0x77665502);                  /* (LK: "boot recovery") */
 	/* the PMIC's PS_HOLD reset made a warm one, which keeps IMEM (qpnp_pon_reset_config) */
 	if (spmi_rw(false, 0x801, &rev2) == 0) {
 		en = rev2 == 0 ? 0x85a : 0x85b;
@@ -158,7 +158,7 @@ restart_into_twrp(void)
 	}
 	spin_us(200000);
 	__asm__ volatile ("dsb sy");
-	w32(ps_hold, 0);
+	wr(ps_hold, 0);
 	for (;;) {
 		__asm__ volatile ("wfi");
 	}
