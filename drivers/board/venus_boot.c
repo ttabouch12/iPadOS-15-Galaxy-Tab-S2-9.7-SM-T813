@@ -101,13 +101,22 @@ hakios_venus_boot(void)
 		say("venus: GCC not mapped\n");
 		return;
 	}
-	ok = gdsc_on(GDSC_VENUS) && gdsc_on(GDSC_VENUS_CORE0);
+	/* (said before each: a step that stops the tablet is the last one said; t9 21.12 died here with an SError) */
+	say("venus: GDSC venus %#x core0 %#x, vote %#x: venus GDSC on\n", rd(gcc + GDSC_VENUS), rd(gcc + GDSC_VENUS_CORE0),
+	    rd(gcc + APCS_CLOCK_BRANCH_ENA_VOTE));
+	ok = gdsc_on(GDSC_VENUS);
+	say("venus: core0 GDSC on\n");
+	ok = gdsc_on(GDSC_VENUS_CORE0) && ok;
+	say("venus: crypto clocks voted\n");
 	wr(gcc + APCS_CLOCK_BRANCH_ENA_VOTE, rd(gcc + APCS_CLOCK_BRANCH_ENA_VOTE) | 7u);
+	say("venus: ahb\n");
 	ok = branch_on(VENUS0_AHB_CBCR) && ok;
+	say("venus: axi\n");
 	ok = branch_on(VENUS0_AXI_CBCR) && ok;
+	say("venus: vcodec\n");
 	ok = branch_on(VENUS0_VCODEC0_CBCR) && ok;
+	say("venus: core0 vcodec\n");
 	ok = branch_on(VENUS0_CORE0_VCODEC0_CBCR) && ok;
-	(void)branch_on(VENUS_TBU_CBCR);
 	say("venus: power and clocks %s (GDSC %#x %#x, vcodec %#x, ahb %#x, axi %#x)\n", ok ? "on" : "NOT ALL ON", rd(gcc + GDSC_VENUS),
 	    rd(gcc + GDSC_VENUS_CORE0), rd(gcc + VENUS0_VCODEC0_CBCR), rd(gcc + VENUS0_AHB_CBCR), rd(gcc + VENUS0_AXI_CBCR));
 
