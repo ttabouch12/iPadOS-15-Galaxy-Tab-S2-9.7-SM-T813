@@ -221,8 +221,9 @@ lx_os_sdio_byte(int write, unsigned function, unsigned address, unsigned char in
 
 /* CMD53: LENGTH bytes, as blocks of BLOCK bytes, or (BLOCK 0, up to 512) as they are; INCREMENT: to or from a row of addresses, not one */
 int
-lx_os_sdio_data(int write, unsigned function, unsigned address, int increment, void *data, unsigned long length, unsigned block)
+lx_os_sdio_data(int write, unsigned function, unsigned address, int increment, void *data_in, unsigned long length, unsigned block)
 {
+	uint8_t *data = data_in;
 	uint32_t count = block != 0 ? (uint32_t)(length / block) : 1, size = block != 0 ? block : (uint32_t)length;
 	uint32_t argument = (uint32_t)(write != 0) << 31 | function << 28 | (uint32_t)(block != 0) << 27 | (uint32_t)(increment != 0) << 26 |
 	    address << 9 | (block != 0 ? count : size & 0x1ff);
@@ -244,7 +245,43 @@ lx_os_sdio_data(int write, unsigned function, unsigned address, int increment, v
 		goto out;
 	}
 	w32(BLOCK_SIZE, size | count << 16);
-	if (!dma_prepare((uint8_t *)bounce, (uint32_t)((length + 3) & ~3ul)) ||
+	if (block == 0) {
+		/*
+		 * Bytes (CMD53 byte mode): through the buffer port, not ADMA -- this controller's ADMA moves whole 32-bit
+		 * words, and ath10k writes its messages unpadded at the end of a mailbox (11 bytes at 0x12ff5: -5, t9 21.12)
+		 */
+		if (!command(53, argument, R1 | DATA, write ? 0 : MODE_READ)) {
+			goto out;
+		}
+		if (r32(RESPONSE) & 0xcb00) {
+			(void)failed("refused by the chip", 53, argument);
+			goto out;
+		}
+		if (!wait_status(write ? WRITE_READY : READ_READY, 1000000)) {
+			(void)failed("the buffer port is not ready", 53, argument);
+			goto out;
+		}
+		w32(STATUS, write ? WRITE_READY : READ_READY);
+		for (unsigned long at = 0; at < length; at += 4) {
+			uint32_t word = 0;
+
+			if (write) {
+				memcpy(&word, data + at, MIN(4ul, length - at));
+				w32(BUFFER, word);
+			} else {
+				word = r32(BUFFER);
+				memcpy((uint8_t *)data + at, &word, MIN(4ul, length - at));
+			}
+		}
+		if (!wait_status(DONE_TRANSFER, 1000000)) {
+			(void)failed("the transfer does not end", 53, argument);
+			goto out;
+		}
+		w32(STATUS, ~0u);
+		error = 0;
+		goto out;
+	}
+	if (!dma_prepare((uint8_t *)bounce, (uint32_t)length) ||
 	    !command(53, argument, R1 | DATA, MODE_DMA | (write ? 0 : MODE_READ) | (count > 1 ? MODE_COUNT | MODE_MANY : 0))) {
 		goto out;
 	}
