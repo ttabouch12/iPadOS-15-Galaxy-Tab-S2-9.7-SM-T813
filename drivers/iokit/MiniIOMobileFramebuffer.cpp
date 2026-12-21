@@ -266,6 +266,7 @@ static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
  */
 static TUNABLE(uint32_t, gFlipT813, "fb_flip_t813", 0);
 static bool gT813;
+static volatile uint32_t * gT813Pipe2;           /* (RGB1: flushAddress()) */
 #define T813_RGB0               0x01a15000u
 #define T813_RGB1               0x01a17000u
 #define T813_CTL0               0x01a02000u
@@ -1466,8 +1467,6 @@ IOMobileFramebuffer::flipBack(void)
 
 /* the new address into the pipe and its flush: the pipe's bit and the interface's (a video interface takes the flush at
  * its frame start: dpu_encoder_phys_vid flushes its interface with every frame, CTL_INTF_FLUSH first, then CTL_FLUSH) */
-static volatile uint32_t * gT813Pipe2;
-
 static inline void
 flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhys, uint32_t ctlPhys, uint64_t address, uint32_t bit,
     uint32_t intf)
