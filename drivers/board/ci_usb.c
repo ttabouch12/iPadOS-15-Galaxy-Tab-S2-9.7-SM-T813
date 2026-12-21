@@ -524,6 +524,14 @@ controller_start(void)
 	/* the PHY on ULPI (PORTSC PTS = 2): phy-msm-usb.c msm_otg_reset() writes 0x80000000; out of reset it read 0xc0000005
 	 * (PTS 3, serial): the PHY was never spoken to and the host saw nothing (t3_usb 21.12) */
 	uw(PORTSC, (ur(PORTSC) & ~(3u << 30)) | 2u << 30);
+	{
+		uint32_t fs = 0;
+
+		/* boot-arg usb_fs=1: full speed only (PORTSC PFSC): high speed primed the answer and never sent it (t3 21.12) */
+		if (PE_parse_boot_argn("usb_fs", &fs, sizeof(fs)) && fs != 0) {
+			uw(PORTSC, ur(PORTSC) | 1u << 24);
+		}
+	}
 	delay_for_interval(10, NSEC_PER_MSEC);
 	for (unsigned i = 0; i < 3; i++) {
 		ok &= ulpi_write(init_seq[i][1], init_seq[i][0]);
