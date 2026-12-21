@@ -357,9 +357,20 @@ setup(void)
 		return;
 	}
 	if (in) {
+		static unsigned watched;
+
 		n = n > length ? length : n;
 		queue(0, true, EP0_BUF, n);                     /* data IN, then the status stage OUT */
 		queue(0, false, EP0_BUF + 0x200, 0);
+		if (watched++ < 6) {    /* (what became of the answer: t9 21.12, the computer asked again and again) */
+			delay_for_interval(3, NSEC_PER_MSEC);
+			flush(DTD(0, true), 32);
+			flush(DTD(0, false), 32);
+			flush(0, 4 * QH_SIZE);
+			say("usb: answer %u bytes: IN dTD token %#x, OUT dTD token %#x, QH IN token %#x, ENDPTSTAT %#x COMPLETE %#x PRIME %#x "
+			    "CTRL0 %#x\n", n, rd32(u.dma + DTD(0, true) + 4), rd32(u.dma + DTD(0, false) + 4), rd32(u.dma + QH(0, true) * QH_SIZE + 12),
+			    ur(ENDPTSTAT), ur(ENDPTCOMPLETE), ur(ENDPTPRIME), ur(ENDPTCTRL(0)));
+		}
 	} else if (length != 0) {
 		queue(0, false, EP0_BUF, length);               /* data OUT (ignored), then status IN */
 		queue(0, true, EP0_BUF + 0x200, 0);
