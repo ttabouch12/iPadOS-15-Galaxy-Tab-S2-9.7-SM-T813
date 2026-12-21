@@ -998,7 +998,8 @@ IOMobileFramebuffer::start(IOService * provider)
 	fDiffLeft = fDiffTop = ~0u;
 	printf("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\n", fWidth, fHeight,
 	    fPanelWidth, fPanelHeight, fRowBytes);
-	if (!gTurn) {
+	/* (the Tab S2 turns every frame, fb_turn=1 from the shim: its flipping is made for that, see flipStartT813()) */
+	if (!gTurn || (gFlipT813 && hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976))) {
 		flipStart();
 	}
 	if (fFlipCount != 0) {
