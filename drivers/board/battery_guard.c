@@ -14,6 +14,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
+#include <sys/board/input.h>
 
 #include "kernel.h"
 #include "board.h"
@@ -34,29 +35,90 @@ void hakios_battery_guard_init(void);
 
 #define BATTERY_LOW_MV          3500
 #define FG_ADDRESS              0x71
-static struct i2c_gpio bus = { .sda = 118, .scl = 117 };
+static struct i2c_gpio bus = { .sda = 118, .scl = 117 };            /* the fuel gauge's */
+static struct i2c_gpio chg_bus = { .sda = 18, .scl = 19 };         /* the SM5703's charger and MUIC (msm8976-sm5703.dtsi: i2c@13) */
+#define CHG_ADDRESS             0x49
+#define CHG_ENABLE_PIN          132     /* nCHG_EN (battery,chg_gpio_en): low charges */
 
-/* the 16-bit register REG, or -1 */
+/* COUNT bytes from register REG of the device at ADDRESS on B; false if it does not answer */
+static bool
+dev_read(struct i2c_gpio *b, uint8_t address, uint8_t reg, uint8_t *out, unsigned count)
+{
+	bool ok;
+
+	if (!i2c_gpio_take(b)) {
+		return false;
+	}
+	i2c_gpio_start(b);
+	ok = i2c_gpio_write(b, (uint8_t)(address << 1)) && i2c_gpio_write(b, reg);
+	if (ok) {
+		i2c_gpio_start(b);
+		ok = i2c_gpio_write(b, (uint8_t)(address << 1 | 1));
+	}
+	for (unsigned i = 0; ok && i < count; i++) {
+		out[i] = i2c_gpio_read(b, i + 1 < count);
+	}
+	i2c_gpio_stop(b);
+	i2c_gpio_give_back(b);
+	return ok;
+}
+
+static bool
+dev_write(struct i2c_gpio *b, uint8_t address, uint8_t reg, uint8_t value)
+{
+	bool ok;
+
+	if (!i2c_gpio_take(b)) {
+		return false;
+	}
+	i2c_gpio_start(b);
+	ok = i2c_gpio_write(b, (uint8_t)(address << 1)) && i2c_gpio_write(b, reg) && i2c_gpio_write(b, value);
+	i2c_gpio_stop(b);
+	i2c_gpio_give_back(b);
+	return ok;
+}
+
+/* the 16-bit register REG of the fuel gauge, or -1 */
 static int
 fg_word(uint8_t reg)
 {
-	uint8_t low, high;
-	bool ok;
+	uint8_t v[2];
 
-	if (!i2c_gpio_take(&bus)) {
-		return -1;
+	return dev_read(&bus, FG_ADDRESS, reg, v, 2) ? (int)(v[0] | v[1] << 8) : -1;
+}
+
+/*
+ * The charger as Samsung's driver sets it for a wall charger (sm5703_charger.c sm5703_chg_init(), the board's battery dtsi:
+ * float 4350 mV, input 1750 mA, fast charge 2100 mA), in its order: the float voltage first. AICL (on, 4.3 V) has the
+ * charger take less when the source cannot give it -- a computer's port -- rather than pull it down. Boot-arg chg_ma=N:
+ * the input limit (0: the charger left as the boot loader left it).
+ */
+static void
+charger_setup(void)
+{
+	uint8_t was[8] = { 0 }, now[8] = { 0 };
+	uint32_t input = 1500;
+	unsigned fast;
+
+	(void)PE_parse_boot_argn("chg_ma", &input, sizeof(input));
+	if (!dev_read(&chg_bus, CHG_ADDRESS, 0x0c, was, 8)) {
+		say("battery: the charger does not answer\n");
+		return;
 	}
-	i2c_gpio_start(&bus);
-	ok = i2c_gpio_write(&bus, FG_ADDRESS << 1) && i2c_gpio_write(&bus, reg);
-	if (ok) {
-		i2c_gpio_start(&bus);
-		ok = i2c_gpio_write(&bus, FG_ADDRESS << 1 | 1);
+	if (input != 0) {
+		input = input < 100 ? 100 : input > 1750 ? 1750 : input;
+		fast = input + 350 > 2100 ? 2100 : input + 350;
+		dev_write(&chg_bus, CHG_ADDRESS, 0x10, (uint8_t)((was[4] & ~0x1f) | (4350 - 4120) / 10));      /* CHGCNTL3: float voltage */
+		dev_write(&chg_bus, CHG_ADDRESS, 0x12, (uint8_t)((was[6] & ~0x87) | 0x80));                   /* CHGCNTL5: AICL on, 4.3 V */
+		dev_write(&chg_bus, CHG_ADDRESS, 0x0f, (uint8_t)((was[3] & ~0x3f) | (fast - 100) / 50));      /* CHGCNTL2: fast charge */
+		dev_write(&chg_bus, CHG_ADDRESS, 0x0d, (uint8_t)((was[1] & ~0x3f) | (input - 100) / 50));     /* VBUSCNTL: input limit */
+		dev_write(&chg_bus, CHG_ADDRESS, 0x0c, (uint8_t)((was[0] & ~0x07) | 0x05));                   /* CNTL: charging on */
+		gpio_output(CHG_ENABLE_PIN, false, 0, 2);
 	}
-	low = ok ? i2c_gpio_read(&bus, true) : 0;
-	high = ok ? i2c_gpio_read(&bus, false) : 0;
-	i2c_gpio_stop(&bus);
-	i2c_gpio_give_back(&bus);
-	return ok ? (int)(low | high << 8) : -1;
+	(void)dev_read(&chg_bus, CHG_ADDRESS, 0x0c, now, 8);
+	say("battery: the charger's registers 0x0c-0x13 were %02x %02x %02x %02x %02x %02x %02x %02x, now %02x %02x %02x %02x %02x %02x %02x %02x "
+	    "(input %u mA)\n", was[0], was[1], was[2], was[3], was[4], was[5], was[6], was[7], now[0], now[1], now[2], now[3], now[4], now[5],
+	    now[6], now[7], input);
 }
 
 static int
@@ -169,6 +231,8 @@ guard(void *limit_mv, __unused wait_result_t w)
 {
 	int limit = (int)(uintptr_t)limit_mv, low = 0, failures = 0;
 
+	charger_setup();
+
 	for (unsigned round = 0;; round++) {
 		int mv = fg_word(0x07), ma = fg_word(0x08);
 
@@ -182,14 +246,30 @@ guard(void *limit_mv, __unused wait_result_t w)
 			if (round % 3 == 0) {
 				say("battery: %d mV, %d mA (%s)\n", mv, ma, ma >= 0 ? "charging" : "discharging");
 			}
+			{       /* for iPadOS's battery (BoardBattery.cpp, through battery.c): SOC is register 0x05, percent in 8.8 */
+				struct hakios_battery_state s = { .size = sizeof(s) };
+				int soc = fg_word(0x05);
+
+				s.percent_hundredths = soc < 0 ? 0 : ((soc >> 8) & 0x7f) * 100 + (soc & 0xff) * 100 / 256;
+				s.percent_hundredths = s.percent_hundredths > 10000 ? 10000 : s.percent_hundredths;
+				s.voltage_uv = mv * 1000;
+				s.current_ua = ma * 1000;
+				s.temperature_hundredths = 2500;        /* shortcut: not read yet (the gauge's register, R02) */
+				s.present = 1;
+				s.external = ma > 20;
+				s.status = ma > 20 ? 1 : 2;
+				s.design_uah = 5870000;
+				s.usb_type = s.external ? 2 : 0;
+				hakios_battery_report(&s);
+			}
 			low = mv < limit ? low + 1 : 0;
-			if (low >= 3) {
+			if (low >= 6) {
 				say("battery: %d mV, under %d mV for a minute: RESTARTING INTO TWRP, which charges it\n", mv, limit);
 				sleep_ms(500);
 				restart_into_twrp();
 			}
 		}
-		sleep_ms(20000);
+		sleep_ms(10000);
 	}
 }
 
