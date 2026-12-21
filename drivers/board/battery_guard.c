@@ -248,7 +248,11 @@ guard(void *limit_mv, __unused wait_result_t w)
 			mv = fixed_milli(mv);
 			ma = ma < 0 ? 0 : (ma & 0x8000 ? -1 : 1) * fixed_milli(ma & 0x7fff);
 			if (round % 3 == 0) {
-				say("battery: %d mV, %d mA (%s)\n", mv, ma, ma >= 0 ? "charging" : "discharging");
+				uint8_t c[8] = { 0 };   /* the charger's 0x0c-0x13 every 30 s: says whether it is set to charge (the ring loses the start) */
+
+				(void)dev_read(&chg_bus, CHG_ADDRESS, 0x0c, c, 8);
+				say("battery: %d mV, %d mA (%s), SOC %d%%, charger %02x %02x %02x %02x %02x %02x %02x %02x\n", mv, ma,
+				    ma >= 0 ? "charging" : "discharging", (fg_word(0x05) >> 8) & 0x7f, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
 			}
 			{       /* for iPadOS's battery (BoardBattery.cpp, through battery.c): SOC is register 0x05, percent in 8.8 */
 				struct hakios_battery_state s = { .size = sizeof(s) };
