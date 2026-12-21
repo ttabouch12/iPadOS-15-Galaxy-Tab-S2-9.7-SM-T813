@@ -496,6 +496,9 @@ controller_start(void)
 	for (unsigned i = 0; i < 3; i++) {
 		ok &= ulpi_write(init_seq[i][1], init_seq[i][0]);
 	}
+	/* "PHY won't pull D+ high unless it detects Vbus valid" (phy-msm-usb.c): VBUS sensed by the PMIC, not the PHY, so
+	 * MISC_A's VBUSVLDEXTSEL | VBUSVLDEXT (ULPI 0x96, set register 0x97) tell it VBUS is there (t3_usb: CCS 0, no reset) */
+	ok &= ulpi_write(0x97, 0x03);
 	say("usb: controller %#x (id), PHY tuned %s, PORTSC %#x\n", ur(0x000), ok ? "" : "PARTLY (the ULPI viewport did not answer)",
 	    ur(PORTSC));
 	bzero(u.dma, DMA_SIZE);
