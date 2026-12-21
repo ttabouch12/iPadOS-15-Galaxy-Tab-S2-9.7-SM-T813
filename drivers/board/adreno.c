@@ -4453,6 +4453,7 @@ out:
  * else written -- and every read after that looks again that the last of them still runs.
  */
 static bool scan_ready, scan_video;
+static vm_offset_t t813_pp, t813_kick;    /* (the Galaxy Tab S2: hakios_display_scan_start()) */
 
 /*
  * A video panel (redwood's, display_probe() there: intf1's timing engine on, 476 clocks a line, 2432 lines a refresh at
@@ -4473,6 +4474,35 @@ hakios_display_scan_start(void)
 
 	if (scan_ready) {
 		return true;
+	}
+	if (hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+		/*
+		 * The Galaxy Tab S2 (MSM8976, MDP5): the boot shim's refresher core kicks both halves of the command-mode panel every
+		 * 16.7 ms and counts the kicks (boot-arg kick_pa: where); the left half's ping-pong block says the line it sends
+		 * (PP_OUT_LINE_COUNT, Samsung's mdss_mdp_hwio.h).
+		 */
+		uint32_t pa = 0;
+
+		if (!PE_parse_boot_argn("kick_pa", &pa, sizeof(pa)) || pa == 0) {
+			return false;
+		}
+		t813_pp = ml_io_map(0x01a71000, 0x1000);
+		t813_kick = ml_io_map(pa & ~0xfffu, 0x1000);
+		scan_ready = t813_pp != 0 && t813_kick != 0;
+		scan_video = false;
+		if (scan_ready) {
+			uint32_t f0 = *(volatile uint32_t *)(t813_kick + (pa & 0xfff)), lines[12];
+
+			t813_kick += pa & 0xfff;
+			for (unsigned i = 0; i < 12; i++) {
+				lines[i] = rd(t813_pp + 0x28);
+				spin_us(1500);
+			}
+			printf("display: the Tab S2's refresh: kick %u then %u; the line sent, every 1.5 ms: %u %u %u %u %u %u %u %u %u %u %u %u\n",
+			    f0, *(volatile uint32_t *)t813_kick, lines[0], lines[1], lines[2], lines[3], lines[4], lines[5], lines[6], lines[7],
+			    lines[8], lines[9], lines[10], lines[11]);
+		}
+		return scan_ready;
 	}
 	if (!hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN) || !display_layout_known()) {
 		return false;                   /* (the board does not say where) */
@@ -4514,6 +4544,11 @@ hakios_display_scan(uint32_t *frame, uint32_t *line)
 {
 	if (!scan_ready) {
 		return false;
+	}
+	if (t813_pp != 0) {
+		*line = rd(t813_pp + 0x28) & 0xffff;
+		*frame = *(volatile uint32_t *)t813_kick;
+		return true;
 	}
 	if (dispcc.base == 0 || (rd(dispcc.base + DISPCC_MDSS_AHB_CBCR) & CBCR_OFF)) {
 		scan_ready = false;             /* somebody took the registers' clock: never read them again */
