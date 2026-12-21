@@ -4476,6 +4476,12 @@ hakios_display_scan_start(void)
 		return true;
 	}
 	if (hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+		uint32_t try_it = 0;
+
+		/* (boot-arg fb_scan_t813=1: the first run with it ended in a scheduler panic, 21 December: off until that is understood) */
+		if (!PE_parse_boot_argn("fb_scan_t813", &try_it, sizeof(try_it)) || try_it == 0) {
+			return false;
+		}
 		/*
 		 * The Galaxy Tab S2 (MSM8976, MDP5): the boot shim's refresher core kicks both halves of the command-mode panel every
 		 * 16.7 ms and counts the kicks (boot-arg kick_pa: where); the left half's ping-pong block says the line it sends
