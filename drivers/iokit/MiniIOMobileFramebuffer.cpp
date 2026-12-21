@@ -267,6 +267,8 @@ static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
 static TUNABLE(uint32_t, gFlipT813, "fb_flip_t813", 0);
 static bool gT813;
 static volatile uint32_t * gT813Pipe2;           /* (RGB1: flushAddress()) */
+extern "C" volatile uint64_t hakios_fb_turned;  /* board/input.c: kern.hakios.fb_turned */
+static uint32_t gT813Turned;                    /* frames shown turned by the GPU */
 #define T813_RGB0               0x01a15000u
 #define T813_RGB1               0x01a17000u
 #define T813_CTL0               0x01a02000u
@@ -1132,7 +1134,8 @@ IOMobileFramebuffer::flipStartT813(void)
 	fFlipCount = count;
 	fFront = 0;
 	fPending = FLIP_NONE;
-	fScanoutOK = false;
+	fScanoutOK = MiniIOSurfaceSetScanout(fPanelHeight > fPanelWidth ? fPanelHeight : fPanelWidth,
+	    fPanelHeight > fPanelWidth ? fPanelWidth : fPanelHeight) != 0;     /* (the GPU-turned frames: 2048 x 1536) */
 	gT813Pipe2 = fPipe2Regs;
 	gT813 = true;
 	IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): %u buffers at %#llx %#llx %#llx, both halves' pipes at the refresher's kick\n",
@@ -1290,6 +1293,9 @@ IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 	const uint32_t stepX = (uint32_t) (((uint64_t) 1 << 21) * w / fPanelWidth), stepY = (uint32_t) (((uint64_t) 1 << 21) * h / fPanelHeight);
 	/* enable, Y/RGB filter bilinear (3 << 16), blend (bit 31), not a DX format (bit 14), alpha on (bit 10) filtered bilinear (1 << 29) */
 	const uint32_t op = 1u | 3u << 16 | 1u << 31 | 1u << 14 | 1u << 10 | 1u << 29;
+	if (gT813) {
+		return;         /* (MDP5: a turned frame is the panel's size and shape, nothing to scale) */
+	}
 
 	if (fPipeScaled && w == fScaledW && h == fScaledH && stride == fScaledStride) {
 		return;
@@ -1549,6 +1555,34 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 
 	if (!fScanoutOK || fRecBase != NULL || fDiff || s == NULL || swapWord(swap, SWAP_SURFACE(0)) == 0) {
 		return NULL;
+	}
+	if (gT813) {
+		/*
+		 * The Tab S2: the window server's frame is portrait and the panel landscape. The GL library (eagl.c, glturn) has the
+		 * GPU draw each frame turned into a surface of the panel's shape, made in one piece, and says which frame and which
+		 * surface through kern.hakios.fb_turned (the frame's id << 32 | the turned one's). That one is shown, the frame
+		 * not copied at all; anything else goes the old way.
+		 */
+		const uint64_t turned = hakios_fb_turned;
+		MiniIOSurface * t = NULL;
+
+		for (unsigned layer = 1; layer < SWAP_LAYERS; layer++) {
+			if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {
+				return NULL;
+			}
+		}
+		if ((uint32_t) (turned >> 32) != s->sid || (t = MiniIOSurfaceCopy((uint32_t) turned)) == NULL) {
+			return NULL;
+		}
+		*address = MiniIOSurfaceScanoutAddress(t);
+		if (*address == 0 || (*address & 63) != 0 || t->info.width != fPanelHeight || t->info.height != fPanelWidth ||
+		    !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
+			t->release();
+			return NULL;
+		}
+		t->release();           /* (flipShowSurface() holds it while it is shown) */
+		gT813Turned++;
+		return t;
 	}
 	for (unsigned layer = 1; layer < SWAP_LAYERS; layer++) {
 		if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {

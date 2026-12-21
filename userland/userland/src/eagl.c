@@ -754,6 +754,167 @@ surface_to_texture(struct eagl *e, struct image *image)
 	e->upload_bytes += row * (size_t)image->height;
 }
 
+/* ---- the Tab S2: each frame turned onto the landscape panel by the GPU (boot-arg glturn=1, flip bits glturn=1|2|4|8) ----
+ * The panel is 2048 x 1536 and the window server's frames 1536 x 2048. The display's driver turned every frame with four
+ * processors (7 ms each). Here the GPU draws it turned into one of three surfaces of the panel's shape, which the kernel
+ * makes in one piece (MiniIOSurfaceSetScanout), and the kernel learns which through kern.hakios.fb_turned: it shows that
+ * surface itself at the next refresh (MiniIOMobileFramebuffer.cpp, scanoutOf()). Panel memory row r, column c takes the
+ * frame's texel (1535 - r, c) as the kernel's own turn did; glturn's bits 2 and 4 flip r and c should the GL's rows run the
+ * other way (seen on the tablet, not here). */
+#define TURN_SURFACES 3
+static unsigned turn_mode;
+static struct {
+	IOSurfaceRef surface[TURN_SURFACES];
+	GLuint texture[TURN_SURFACES], framebuffer[TURN_SURFACES], program, vao;
+	GLint flips_at, source_at;
+	unsigned next;
+	bool failed;
+} turn;
+
+static const char turn_vs[] =
+    "#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}\n";
+static const char turn_fs[] =
+    "#version 300 es\nprecision highp float;precision highp int;uniform highp sampler2D s;uniform ivec2 m;out vec4 o;"
+    "void main(){ivec2 f=ivec2(gl_FragCoord.xy);int r=f.y,c=f.x;ivec2 z=textureSize(s,0);"
+    "if((m.x&2)!=0)r=z.x-1-r;if((m.x&4)!=0)c=z.y-1-c;o=texelFetch(s,ivec2(z.x-1-r,c),0);}\n";
+
+static GLuint
+turn_shader(GLenum kind, const char *source)
+{
+	GLuint s = glCreateShader(kind);
+	GLint ok = 0;
+
+	glShaderSource(s, 1, &source, NULL);
+	glCompileShader(s);
+	glGetShaderiv(s, 0x8B81 /* GL_COMPILE_STATUS */, &ok);
+	return ok ? s : 0;
+}
+
+static IOSurfaceRef
+turn_surface_new(int width, int height)
+{
+	int bpe = 4, row = width * 4, size = row * height;
+	uint32_t format = 'BGRA';
+	CFNumberRef n[5] = { CFNumberCreate(NULL, kCFNumberIntType, &width), CFNumberCreate(NULL, kCFNumberIntType, &height),
+		CFNumberCreate(NULL, kCFNumberIntType, &bpe), CFNumberCreate(NULL, kCFNumberIntType, &row),
+		CFNumberCreate(NULL, kCFNumberSInt32Type, &format) };
+	CFNumberRef alloc = CFNumberCreate(NULL, kCFNumberIntType, &size);
+	const void *keys[6] = { kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow,
+		kIOSurfacePixelFormat, kIOSurfaceAllocSize };
+	const void *values[6] = { n[0], n[1], n[2], n[3], n[4], alloc };
+	CFDictionaryRef d = CFDictionaryCreate(NULL, keys, values, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	IOSurfaceRef s = IOSurfaceCreate(d);
+
+	CFRelease(d);
+	CFRelease(alloc);
+	for (int i = 0; i < 5; i++) {
+		CFRelease(n[i]);
+	}
+	return s;
+}
+
+static bool
+turn_ready(struct eagl *e, int width, int height)
+{
+	GLint texture = 0;
+
+	if (turn.program != 0 || turn.failed) {
+		return !turn.failed;
+	}
+	turn.failed = true;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	for (unsigned i = 0; i < TURN_SURFACES; i++) {
+		if ((turn.surface[i] = turn_surface_new(height, width)) == NULL) {
+			say("hakios-gl: glturn: no surface of %d x %d\n", height, width);
+			return false;
+		}
+		glGenTextures(1, &turn.texture[i]);
+		glBindTexture(GL_TEXTURE_2D, turn.texture[i]);
+		if (!hakios_gl_surface_texture(e->gl, IOSurfaceGetID(turn.surface[i]))) {
+			say("hakios-gl: glturn: the GPU cannot draw into IOSurface %u\n", IOSurfaceGetID(turn.surface[i]));
+			glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+			return false;
+		}
+		glGenFramebuffers(1, &turn.framebuffer[i]);
+		glBindFramebuffer(GL_FRAMEBUFFER, turn.framebuffer[i]);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, turn.texture[i], 0);
+	}
+	glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+	glBindFramebuffer(GL_FRAMEBUFFER, e->framebuffer);
+	GLuint vs = turn_shader(0x8B31 /* GL_VERTEX_SHADER */, turn_vs), fs = turn_shader(0x8B30 /* GL_FRAGMENT_SHADER */, turn_fs);
+	GLint linked = 0;
+
+	if (vs == 0 || fs == 0) {
+		say("hakios-gl: glturn: the shaders do not compile\n");
+		return false;
+	}
+	turn.program = glCreateProgram();
+	glAttachShader(turn.program, vs);
+	glAttachShader(turn.program, fs);
+	glLinkProgram(turn.program);
+	glGetProgramiv(turn.program, 0x8B82 /* GL_LINK_STATUS */, &linked);
+	if (!linked) {
+		say("hakios-gl: glturn: the program does not link\n");
+		return false;
+	}
+	turn.source_at = glGetUniformLocation(turn.program, "s");
+	turn.flips_at = glGetUniformLocation(turn.program, "m");
+	glGenVertexArrays(1, &turn.vao);
+	turn.failed = false;
+	say("hakios-gl: glturn: frames turned by the GPU into IOSurfaces %u %u %u, shown by the display controller as they are\n",
+	    IOSurfaceGetID(turn.surface[0]), IOSurfaceGetID(turn.surface[1]), IOSurfaceGetID(turn.surface[2]));
+	return true;
+}
+
+/* the frame in IMAGE (the display's surface, drawn) turned into the next surface of the panel's shape; the kernel told */
+static void
+turn_frame(struct eagl *e, struct image *image)
+{
+	GLint program = 0, read = 0, draw = 0, vao = 0, active = 0, texture = 0, viewport[4];
+	GLboolean blend, scissor, depth, cull, stencil;
+	unsigned i;
+	uint64_t told;
+
+	if (!turn_mode || image->width != 1536 || image->height != 2048 || !turn_ready(e, image->width, image->height)) {
+		return;
+	}
+	i = turn.next++ % TURN_SURFACES;
+	glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &program);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+	glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &vao);
+	glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &active);
+	glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, viewport);
+	blend = glIsEnabled(0x0BE2); scissor = glIsEnabled(0x0C11); depth = glIsEnabled(0x0B71); cull = glIsEnabled(0x0B44);
+	stencil = glIsEnabled(0x0B90);
+	glActiveTexture(0x84C0 /* GL_TEXTURE0 */);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	glDisable(0x0BE2); glDisable(0x0C11); glDisable(0x0B71); glDisable(0x0B44); glDisable(0x0B90);
+	glBindFramebuffer(GL_FRAMEBUFFER, turn.framebuffer[i]);
+	glViewport(0, 0, image->height, image->width);
+	glUseProgram(turn.program);
+	glBindVertexArray(turn.vao);
+	glBindTexture(GL_TEXTURE_2D, image->texture);
+	glUniform1i(turn.source_at, 0);
+	glUniform2i(turn.flips_at, (GLint)turn_mode, 0);
+	glDrawArrays(0x0004 /* GL_TRIANGLES */, 0, 3);
+	/* back as CoreAnimation had it */
+	glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+	glActiveTexture((GLenum)active);
+	glBindVertexArray((GLuint)vao);
+	glUseProgram((GLuint)program);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	if (blend) glEnable(0x0BE2);
+	if (scissor) glEnable(0x0C11);
+	if (depth) glEnable(0x0B71);
+	if (cull) glEnable(0x0B44);
+	if (stencil) glEnable(0x0B90);
+	told = (uint64_t)IOSurfaceGetID(image->surface) << 32 | IOSurfaceGetID(turn.surface[i]);
+	(void)sysctlbyname("kern.hakios.fb_turned", NULL, NULL, &told, sizeof(told));
+}
+
 /* a lock that only steps the seed: no wait, nothing pushed out of the cache (MiniIOSurface.cpp: kSurfaceLockGPUDrew) */
 #define GPU_DREW        0x102
 
@@ -1046,6 +1207,11 @@ frame_end(struct eagl *e, bool finished)
 		}
 		if (e->images[i].target && e->images[i].drawn && e->images[i].shared) {
 			in_place++;
+		}
+	}
+	for (unsigned i = 0; turn_mode && i < e->image_count; i++) {
+		if (e->images[i].target && e->images[i].drawn && e->images[i].shared) {
+			turn_frame(e, &e->images[i]);           /* (before the frame's end is pushed out below: one submission more) */
 		}
 	}
 	if (in_place != 0 && !finished && wait_for_frames) {
@@ -4181,6 +4347,11 @@ install(void)
 			}
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
+		{
+			const char *g = strstr(arguments, "glturn=");
+
+			turn_mode = g != NULL ? (unsigned)strtoul(g + 7, NULL, 0) : 0;
+		}
 		blit_targets = strstr(arguments, "glblit=1") != NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {

@@ -350,7 +350,10 @@ static const struct cdevsw touch_cdevsw = {
  * Boot-arg tour=N: from second N on nobody needs to be at the tablet to see how smooth it is: the home button, then
  * the home screen's pages swiped to and fro, and for each swipe how many frames the display has shown.
  */
-volatile uint32_t hakios_frames_shown;         /* (MiniIOMobileFramebuffer.cpp) */
+volatile uint32_t hakios_frames_shown;
+/* the GL library's frame turned by the GPU for the Tab S2's panel: frame id << 32 | turned surface id (MiniIOMobileFramebuffer.cpp) */
+volatile uint64_t hakios_fb_turned;
+SYSCTL_QUAD(_kern_hakios, OID_AUTO, fb_turned, CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, (uint64_t *)&hakios_fb_turned, "");         /* (MiniIOMobileFramebuffer.cpp) */
 
 static void
 tour_swipe(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
