@@ -257,6 +257,20 @@ static TUNABLE(uint32_t, gFps, "fb_fps", 1);
  * drawn into.
  */
 static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
+/*
+ * The Galaxy Tab S2 (MSM8976's MDP5, boot-arg fb_flip_t813=1): a dual-DSI command-mode panel, its left half fetched by pipe
+ * RGB0 under CTL0 and its right half by RGB1 under CTL1, both from the same buffer; the boot shim's refresher core starts
+ * a transfer every 16.7 ms. An address written with the pipes' flush bits (CTL0: RGB0 bit 3, CTL1: RGB1 bit 4; Samsung's
+ * mdss_mdp_hwio.h) takes at the next start, and the bits read back clear then: flipping as above, both halves at once, no
+ * scaler, no interface flush (that register is DPU's), no scanout of the window server's surfaces (the panel is turned).
+ */
+static TUNABLE(uint32_t, gFlipT813, "fb_flip_t813", 0);
+static bool gT813;
+#define T813_RGB0               0x01a15000u
+#define T813_RGB1               0x01a17000u
+#define T813_CTL0               0x01a02000u
+#define T813_FLUSH0             ((1u << 3) | (1u << 17))
+#define T813_FLUSH1             ((1u << 4) | (1u << 17))
 #define FLIP_BUFFERS            3
 #define FLIP_NONE               (~0u)
 #define SSPP_SRC0_ADDR          0x14
@@ -669,6 +683,8 @@ public:
 	bool pollFlipSettle(void);
 	void flipSettle(void);
 	void flipShow(unsigned buffer);
+	void flipStartT813(void);
+	volatile uint32_t * fPipe2Regs;
 	void flipShowSurface(MiniIOSurface * s, uint64_t address);
 	void pipeWrite(uint32_t offset, uint32_t value, const char * name);
 	void pipeScaled(MiniIOSurface * s);
@@ -1072,6 +1088,57 @@ mapPhysical(uint64_t phys, uint64_t length, IOOptionBits cache)
  * firmware's framebuffer (so that what is written there is what this driver takes it for).
  */
 void
+IOMobileFramebuffer::flipStartT813(void)
+{
+	const size_t frame = ((size_t) fPanelHeight * fRowBytes + 0xfffff) & ~(size_t) 0xfffff;
+	unsigned count = FLIP_BUFFERS;
+
+	fPipeRegs = (volatile uint32_t *) mapPhysical(T813_RGB0, 0x1000, kIOMapInhibitCache);
+	fPipe2Regs = (volatile uint32_t *) mapPhysical(T813_RGB1, 0x1000, kIOMapInhibitCache);
+	fCtlRegs = (volatile uint32_t *) mapPhysical(T813_CTL0, 0x1000, kIOMapInhibitCache);
+	if (fPipeRegs == NULL || fPipe2Regs == NULL || fCtlRegs == NULL) {
+		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): registers not mapped: off\n");
+		return;
+	}
+	if ((fPipeRegs[SSPP_SRC0_ADDR / 4] & 0xfffff000u) != (uint32_t) (vinfo.v_physaddr & 0xfffff000u)) {
+		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): the pipe fetches %#x, not the framebuffer at %#llx: off\n",
+		    fPipeRegs[SSPP_SRC0_ADDR / 4], (unsigned long long) vinfo.v_physaddr);
+		return;
+	}
+	fPipePhys = T813_RGB0;
+	fCtlPhys = T813_CTL0;
+	fIntfRegs = NULL;
+	fFlipVirt[0] = fBase;
+	fFlipPhys[0] = vinfo.v_physaddr;
+	for (unsigned i = 1; i < count; i++) {
+		fFlipMemory[i] = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache, frame, 0x00000000fffff000ULL);
+		fFlipPhys[i] = fFlipMemory[i] != NULL ? fFlipMemory[i]->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
+		fFlipVirt[i] = fFlipMemory[i] != NULL ? (uint8_t *) fFlipMemory[i]->getBytesNoCopy() : NULL;
+		if (fFlipVirt[i] == NULL || fFlipPhys[i] == 0 || fFlipPhys[i] + frame > 0x100000000ULL) {
+			OSSafeReleaseNULL(fFlipMemory[i]);
+			count = i;
+			break;
+		}
+		memcpy(fFlipVirt[i], fBase, (size_t) fPanelHeight * fRowBytes);
+	}
+	if (count < 2) {
+		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): no second buffer in one piece below 4 GB: off\n");
+		return;
+	}
+	fFlipBytes = frame;
+	fFlipBit = 3;
+	fFlipCount = count;
+	fFront = 0;
+	fPending = FLIP_NONE;
+	fScanoutOK = false;
+	gT813Pipe2 = fPipe2Regs;
+	gT813 = true;
+	IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): %u buffers at %#llx %#llx %#llx, both halves' pipes at the refresher's kick\n",
+	    count, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1], (unsigned long long) (count > 2 ? fFlipPhys[2] : 0));
+}
+
+void
 IOMobileFramebuffer::flipStart(void)
 {
 	const struct hakios_board * board = hakios_board();
@@ -1080,6 +1147,10 @@ IOMobileFramebuffer::flipStart(void)
 
 	fFront = 0;
 	fPending = FLIP_NONE;
+	if (gFlip && gFlipT813 && hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) && vinfo.v_physaddr != 0) {
+		flipStartT813();
+		return;
+	}
 	if (!gFlip || board == NULL || board->display.scanout_pipe == 0 || board->display.ctl0 == 0 || board->display.flip_region == 0 ||
 	    vinfo.v_physaddr == 0) {
 		return;
@@ -1256,6 +1327,9 @@ IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 void
 IOMobileFramebuffer::pipeUnscaled(void)
 {
+	if (gT813) {
+		return;         /* (MDP5's pipes have no QSEED3 here: nothing was scaled) */
+	}
 	if (!fPipeScaled) {
 		return;
 	}
@@ -1392,11 +1466,22 @@ IOMobileFramebuffer::flipBack(void)
 
 /* the new address into the pipe and its flush: the pipe's bit and the interface's (a video interface takes the flush at
  * its frame start: dpu_encoder_phys_vid flushes its interface with every frame, CTL_INTF_FLUSH first, then CTL_FLUSH) */
+static volatile uint32_t * gT813Pipe2;
+
 static inline void
 flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhys, uint32_t ctlPhys, uint64_t address, uint32_t bit,
     uint32_t intf)
 {
 	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
+	if (gT813) {
+		pipe[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
+		gT813Pipe2[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
+		__builtin_arm_dsb(0xf);
+		ctl[CTL_FLUSH / 4] = T813_FLUSH0;
+		ctl[(0x200 + CTL_FLUSH) / 4] = T813_FLUSH1;
+		__builtin_arm_dsb(0xf);
+		return;
+	}
 	hakios_mmio_watch("the scanout pipe's SRC0_ADDR", pipePhys + SSPP_SRC0_ADDR);
 	pipe[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
 	hakios_mmio_watch("ctl0 CTL_INTF_FLUSH", ctlPhys + CTL_INTF_FLUSH);
