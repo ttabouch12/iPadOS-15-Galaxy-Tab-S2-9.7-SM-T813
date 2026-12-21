@@ -455,6 +455,22 @@ ulpi_write(uint8_t reg, uint8_t value)
 	return false;
 }
 
+/* ULPI read (viewport: run, register; data in bits 15:8), -1 when the PHY does not answer */
+static int
+ulpi_read(uint8_t reg)
+{
+	uw(ULPI_VIEWPORT, 1u << 30 | (uint32_t)reg << 16);
+	for (unsigned i = 0; i < 1000; i++) {
+		uint32_t v = ur(ULPI_VIEWPORT);
+
+		if (!(v & 1u << 30)) {
+			return (int)((v >> 8) & 0xff);
+		}
+		spin_us(1);
+	}
+	return -1;
+}
+
 static bool
 controller_start(void)
 {
@@ -565,6 +581,9 @@ usb_thread(__unused void *p, __unused wait_result_t w)
 			said = mach_absolute_time();
 			say("usb: PORTSC %#x, address %u, %s, frames in %u out %u, bad NTBs %u, resets %u\n", ur(PORTSC), u.address,
 			    u.link ? "NCM up" : u.configured ? "configured" : "not configured", u.rx_frames, u.tx_frames, u.bad_ntb, u.resets);
+			say("usb: USBCMD %#x USBSTS %#x OTGSC %#x; ULPI vendor %#x%02x func %#x otg %#x misc_a %#x line state %#x\n",
+			    ur(USBCMD), ur(USBSTS), ur(0x1a4), ulpi_read(1), ulpi_read(0), ulpi_read(0x04), ulpi_read(0x0a), ulpi_read(0x96),
+			    ulpi_read(0x15));
 		}
 		if (busy) {
 			idle = 0;
