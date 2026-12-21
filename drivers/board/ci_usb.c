@@ -489,6 +489,10 @@ controller_start(void)
 	uw(HS_PHY_GENCONFIG, ur(HS_PHY_GENCONFIG) & ~(1u << 4));
 	uw(HS_PHY_GENCONFIG_2, (ur(HS_PHY_GENCONFIG_2) & ~(1u << 19)) | 1u << 7);
 	uw(USBMODE, 2 | 1u << 3);                               /* device, setup lockout off */
+	/* the PHY on ULPI (PORTSC PTS = 2): phy-msm-usb.c msm_otg_reset() writes 0x80000000; out of reset it read 0xc0000005
+	 * (PTS 3, serial): the PHY was never spoken to and the host saw nothing (t3_usb 21.12) */
+	uw(PORTSC, (ur(PORTSC) & ~(3u << 30)) | 2u << 30);
+	delay_for_interval(10, NSEC_PER_MSEC);
 	for (unsigned i = 0; i < 3; i++) {
 		ok &= ulpi_write(init_seq[i][1], init_seq[i][0]);
 	}
