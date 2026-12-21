@@ -1144,10 +1144,10 @@ IOMobileFramebuffer::flipStartT813(void)
 	gT813 = true;
 	{
 		uint32_t pa = 0;
-		vm_offset_t page;
+		volatile uint8_t * page;
 
 		if (PE_parse_boot_argn("kick_pa", &pa, sizeof(pa)) && pa != 0 && (pa & 0xfff) <= 0xff0 &&
-		    (page = ml_io_map(pa & ~0xfffu, 0x1000)) != 0) {
+		    (page = (volatile uint8_t *) mapPhysical(pa & ~0xfffu, 0x1000, kIOMapInhibitCache)) != NULL) {
 			gT813Mail = (volatile uint32_t *) (page + (pa & 0xfff) + 8);
 			*gT813Mail = 0;
 		}
