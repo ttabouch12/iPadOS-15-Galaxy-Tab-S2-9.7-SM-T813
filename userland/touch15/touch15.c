@@ -558,6 +558,7 @@ opengl_es(void)
  * behind one: -[EAGLContext getMacroContextPrivate] is nil elsewhere, and CI::GLContext::init() calls through it (22 December: Settings
  * ended with a jump to 0, drawing an icon). So each is asked for with the option "software_renderer".
  */
+extern CFMutableDictionaryRef CFDictionaryCreateMutableCopy(CFAllocatorRef allocator, CFIndex capacity, CFDictionaryRef from);
 static void *(*original_ci_init)(void *, void *, CFDictionaryRef);
 
 static void *
