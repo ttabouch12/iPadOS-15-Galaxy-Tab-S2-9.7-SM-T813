@@ -244,6 +244,17 @@ restart_into_twrp(void)
 	}
 }
 
+/* (asked for over the USB cable: ci_usb.c) */
+void hakios_t813_to_twrp(void);
+
+void
+hakios_t813_to_twrp(void)
+{
+	say("battery: asked over USB: RESTARTING INTO TWRP\n");
+	sleep_ms(300);
+	restart_into_twrp();
+}
+
 static void
 guard(void *limit_mv, __unused wait_result_t w)
 {

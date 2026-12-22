@@ -392,6 +392,7 @@ setup(void)
  * Internet stays its own). Without it a Windows computer takes a 169.254 address, which another interface of its may own
  * the route to (Tailscale's did, 22.12), and one set by hand wants an administrator. Told true: the frame was for this.
  */
+extern void hakios_t813_to_twrp(void);           /* battery_guard.c */
 static bool send_frame(mbuf_t packet, const uint8_t *bytes, size_t length, bool wait);
 
 static bool
@@ -483,6 +484,11 @@ ntb_in(const uint8_t *b, uint32_t len)
 				break;
 			}
 			u.rx_frames++;
+			/* "HAKIOS-TWRP" to UDP port 7777, from the computer on this cable: back into TWRP (shim/totwrp.ps1) */
+			if (dlen >= 42 + 11 && b[at + 12] == 0x08 && b[at + 13] == 0 && b[at + 14] == 0x45 && b[at + 23] == 17 &&
+			    b[at + 36] == (7777 >> 8) && b[at + 37] == (7777 & 0xff) && memcmp(b + at + 42, "HAKIOS-TWRP", 11) == 0) {
+				hakios_t813_to_twrp();
+			}
 			if (!dhcp(b + at, dlen)) {
 				hakios_net_input_unit(UNIT, b + at, dlen);
 			}
