@@ -159,6 +159,9 @@ sd_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag,
 	case DKIOCISWRITABLE:
 		*(uint32_t *)data = 1;
 		return 0;
+	case DKIOCSYNCHRONIZE:
+	case DKIOCSYNCHRONIZECACHE:
+		return 0;               /* (nothing to wait for: the card's own write cache is never turned on) */
 	case DKIOCGETMAXBLOCKCOUNTWRITE:
 	case DKIOCGETMAXBLOCKCOUNTREAD:
 		*(uint64_t *)data = SD_MAX_XFER / SD_SECTOR;
