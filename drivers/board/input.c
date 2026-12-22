@@ -423,6 +423,8 @@ tour(void *after, __unused wait_result_t w)
 	say("tour: the last touch\n");
 	if (end == 1 || end == 3 || end == 5) {
 		tour_swipe(63000, 100, 60000, 30000);
+		delay_for_interval(3, NSEC_PER_SEC);    /* (again: the first is sometimes not taken; one that is open stays so) */
+		tour_swipe(63000, 100, 60000, 30000);
 		if (end == 5) {         /* (its brightness slider: up, then down) */
 			delay_for_interval(1500, NSEC_PER_MSEC);
 			tour_swipe(53470, 19500, 53470, 14500);
