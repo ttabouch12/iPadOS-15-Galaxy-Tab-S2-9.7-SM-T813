@@ -362,6 +362,7 @@ static int blit_targets = 1;            /* (0 for a while on the Tab S2, for spe
  * here in any case; glwait=0: nowhere, to see what the waiting costs (and frames half drawn).
  */
 static int wait_for_frames = 1;
+static GLuint64 driver_thread;          /* 1 with HAKIOS_TC=1 */
 static int finish_objects = 0;          /* boot-arg glfinish=1: glFinishObjectAPPLE waits for the GPU, as its name says */
 static int sync_frames = 1;             /* boot-arg glsync=0 (a test): a frame's end does not push what Mesa holds back (frame_end()) */
 /*
@@ -1327,7 +1328,9 @@ frame_end(struct eagl *e, bool finished)
 		GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 
 		if (sync != NULL) {
-			(void)glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+			/* (with Mesa's driver on a thread of its own, HAKIOS_TC=1, a wait of no time only asks that thread, and the display
+			 * would be told of the frame before its commands are the kernel's: the shortest wait there is has it finish) */
+			(void)glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, driver_thread);
 			glDeleteSync(sync);
 		}
 	}
@@ -4835,6 +4838,7 @@ install(void)
 				}
 			}
 		}
+		driver_thread = getenv("HAKIOS_TC") != NULL && getenv("HAKIOS_TC")[0] == '1';
 	}
 
 	if (class == Nil) {

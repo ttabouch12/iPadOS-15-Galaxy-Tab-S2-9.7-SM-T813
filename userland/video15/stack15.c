@@ -1,4 +1,4 @@
-/* boot-arg stack15=SEC: that many seconds after it starts (and twice more), where every thread of SpringBoard waits, by name */
+/* boot-arg stack15=SEC: that many seconds after it starts (and twice more), where every thread of SpringBoard, lsd, containermanagerd and installd (var_ram.c) waits, by name */
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach.h>
@@ -9,6 +9,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
+extern const void *_dyld_get_shared_cache_range(size_t *length);
 static unsigned after;
 
 static void
@@ -67,9 +68,16 @@ look(void *unused)
 			for (unsigned d = 0; d < depth && at < sizeof(out) - 120; d++) {
 				Dl_info info;
 
-				if (dladdr((void *)pcs[d], &info) && info.dli_sname != NULL) {
+				if (dladdr((void *)pcs[d], &info) && info.dli_sname != NULL && info.dli_sname[0] != '<') {
 					at += (size_t)snprintf(out + at, sizeof(out) - at, " %.80s", info.dli_sname);
 				} else {
+					size_t cache = 0;
+					uintptr_t base = (uintptr_t)_dyld_get_shared_cache_range(&cache);
+
+					if (pcs[d] - base < cache) {
+						at += (size_t)snprintf(out + at, sizeof(out) - at, " 0x%lx", (unsigned long)(pcs[d] - base + 0x180000000ul));
+						continue;
+					}
 					const char *f = info.dli_fname != NULL ? strrchr(info.dli_fname, '/') : NULL;
 
 					at += (size_t)snprintf(out + at, sizeof(out) - at, " %.40s+%lx", f != NULL ? f + 1 : "?",
@@ -96,7 +104,7 @@ stack15(void)
 		return;
 	}
 	after = (unsigned)strtoul(found + 8, NULL, 0);
-	if (after != 0 && strcmp(getprogname(), "SpringBoard") == 0 && pthread_create(&thread, NULL, look, NULL) == 0) {
+	if (after != 0 && pthread_create(&thread, NULL, look, NULL) == 0) {
 		pthread_detach(thread);
 	}
 }
