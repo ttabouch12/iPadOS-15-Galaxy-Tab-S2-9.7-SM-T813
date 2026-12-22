@@ -462,7 +462,14 @@ hakios_who_runs(int cpu, char name[17])
 	}
 	task = get_threadtask(t);
 	if (task == kernel_task) {
-		strlcpy(name, "kernel", 17);
+		char own[MAXTHREADNAMESIZE] = "";
+
+		thread_get_thread_name(t, own);         /* (one without a name: by its number) */
+		if (own[0] != 0) {
+			snprintf(name, 17, "k:%s", strncmp(own, "hakios ", 7) == 0 ? own + 7 : own);
+		} else {
+			snprintf(name, 17, "k:%llu", thread_tid(t));
+		}
 	} else {
 		p = task != TASK_NULL ? get_bsdtask_info(task) : NULL;
 		strlcpy(name, p != NULL ? proc_name_address(p) : "?", 17);

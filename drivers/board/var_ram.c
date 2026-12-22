@@ -60,7 +60,24 @@ static const char *const left_out[] = { VAR "/staged_system_apps", VAR "/MobileA
 	"<key>com.apple.awdd</key><true/><key>com.apple.watchdogd</key><true/>" \
 	/* (studies photographs and what one does, for Siri and memories: nearly half a core for a minute after every start) */ \
 	"<key>com.apple.mediaanalysisd</key><true/><key>com.apple.photoanalysisd</key><true/><key>com.apple.triald</key><true/>" \
-	"<key>com.apple.suggestd</key><true/><key>com.apple.siriknowledged</key><true/>")
+	"<key>com.apple.suggestd</key><true/><key>com.apple.siriknowledged</key><true/>" \
+	/* (22 December, board/probe.h: for three minutes after a start these had all seven cores busy, at 89 C: the home hub, suggestions, \
+	 * updates, Find My, Siri's guesses, advertising, screen time, crash reports. None of it works, or is wanted, here) */ \
+	"<key>com.apple.homed</key><true/><key>com.apple.mobileassetd</key><true/><key>com.apple.duetexpertd</key><true/>" \
+	"<key>com.apple.icloud.searchpartyd</key><true/><key>com.apple.fitcore</key><true/><key>com.apple.fitcored</key><true/>" \
+	"<key>com.apple.amsengagementd</key><true/><key>com.apple.softwareupdateservicesd</key><true/><key>com.apple.softwareupdated</key><true/>" \
+	"<key>com.apple.mobile.softwareupdated</key><true/><key>com.apple.aggregated</key><true/><key>com.apple.ap.promotedcontentd</key><true/>" \
+	"<key>com.apple.ap.adprivacyd</key><true/><key>com.apple.parsecd</key><true/><key>com.apple.parsec-fbf</key><true/>" \
+	"<key>com.apple.siriinferenced</key><true/><key>com.apple.siriactionsd</key><true/><key>com.apple.watchlistd</key><true/>" \
+	"<key>com.apple.navd</key><true/><key>com.apple.Maps.mapspushd</key><true/><key>com.apple.Maps.destinationd</key><true/>" \
+	"<key>com.apple.destinationd</key><true/><key>com.apple.ScreenTimeAgent</key><true/><key>com.apple.peopled</key><true/>" \
+	"<key>com.apple.proactiveeventtrackerd</key><true/><key>com.apple.biomesyncd</key><true/><key>com.apple.tipsd</key><true/>" \
+	"<key>com.apple.geocorrectiond</key><true/><key>com.apple.askpermissiond</key><true/><key>com.apple.itunescloudd</key><true/>" \
+	"<key>com.apple.routined</key><true/><key>com.apple.ReportCrash</key><true/><key>com.apple.ReportMemoryException</key><true/>" \
+	"<key>com.apple.spindump</key><true/><key>com.apple.tailspind</key><true/><key>com.apple.tailspin</key><true/>" \
+	"<key>com.apple.rapportd</key><true/><key>com.apple.dmd</key><true/><key>com.apple.mobile.obliteration</key><true/>" \
+	"<key>com.apple.nanoregistryd</key><true/><key>com.apple.fmfd</key><true/><key>com.apple.icloud.fmfd</key><true/>" \
+	"<key>com.apple.icloud.findmydeviced</key><true/><key>com.apple.followupd</key><true/><key>com.apple.ind</key><true/>")
 #define SETUP_DONE      PLIST("<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/><key>ForceNoBuddy</key><true/>" \
 	"<key>SetupVersion</key><integer>99</integer><key>SetupState</key><string>SetupUsingAssistant</string>" \
 	"<key>SetupLastExit</key><date>2026-10-01T00:00:00Z</date>")

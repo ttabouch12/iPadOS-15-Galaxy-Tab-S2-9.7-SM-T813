@@ -17,8 +17,8 @@ extern volatile uint32_t hakios_frames_shown;
 void hakios_probe_frame(void);
 
 #define PROBE_ROOM      1400
-#define SHOT_W          768
-#define SHOT_H          1024
+#define SHOT_W          1024            /* (the panel's own way round: it lies on its side) */
+#define SHOT_H          768
 
 static struct {
 	uint8_t mac[6], ip[4], port[2];
@@ -131,7 +131,7 @@ probe_shot(uint8_t *f)
 		seen[i].pa = pa;
 	}
 	for (uint32_t y = 0; y < SHOT_H; y++) {
-		const volatile uint32_t *row = (const volatile uint32_t *)seen[i].va + y * 2 * 1536;
+		const volatile uint32_t *row = (const volatile uint32_t *)seen[i].va + y * 2 * 2048;
 
 		for (uint32_t x = 0; x < SHOT_W; x++) {
 			const uint32_t c = row[x * 2];

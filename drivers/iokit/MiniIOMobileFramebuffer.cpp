@@ -2446,7 +2446,6 @@ IOMobileFramebuffer::copyBackBuffer(void)
 		return;
 	}
 	hakios_frames_shown++;
-	hakios_probe_frame();
 	if (fThreads <= 1 || fHelpersStarted + 1 < fThreads) {
 		bool timely = scanWaitRows(0, (int32_t) fPanelHeight, fScanTarget);
 
@@ -3033,6 +3032,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fSecFrames = fSecMovingFrames = fSecLongest = fSecLate = fSecLate2 = 0;
 	}
 	fSecFrames++;
+	hakios_probe_frame();
 	if (fLastFrame != 0) {
 		absolutetime_to_nanoseconds(began - fLastFrame, &nanos);
 		nanos /= NSEC_PER_MSEC;
