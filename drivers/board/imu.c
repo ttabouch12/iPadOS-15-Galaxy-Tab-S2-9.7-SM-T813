@@ -361,7 +361,7 @@ identified(void)
 		give_up(failed);
 		return false;
 	}
-	if (id == chip->identity_is) {
+	if (id == chip->identity_is || (chip->identity_is == LSM6DSO_WHO_AM_I && id == LSM6DS3_WHO_AM_I)) {
 		say("imu: the chip at %#x answers %s 0x%02x, %s (0x%02x)\n", ADDRESS, chip->identity, id, chip->a, chip->identity_is);
 	} else {
 		say("imu: the chip at %#x answers %s 0x%02x: NOT %s 0x%02x\n", ADDRESS, chip->identity, id, chip->of, chip->identity_is);

@@ -30,6 +30,7 @@
 
 /* WHO_AM_I: 0x6c for the LSM6DSO and LSM6DSOX, which share this register map */
 #define LSM6DSO_WHO_AM_I       0x6c
+#define LSM6DS3_WHO_AM_I       0x69   /* the LSM6DS3: older, the registers above the same */
 
 /* CTRL3_C bits */
 #define LSM6DSO_CTRL3_SW_RESET 0x01

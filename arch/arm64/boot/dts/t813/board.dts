@@ -7,7 +7,7 @@
 	name = "t813";
 	description = "Samsung Galaxy Tab S2 9.7 (SM-T813)";
 	soc = "msm8976";
-	features = "touch-rmi4", "gpio-keys", "sdhci-msm8976";
+	features = "touch-rmi4", "gpio-keys", "sdhci-msm8976", "imu-lsm6dso";
 	// The touch screen: a Synaptics S5807 (RMI4, F12 reports) on I2C, its bus on two of the SoC's pins driven by hand
 	// (board/rmi4.c). Powered as Samsung's synaptics_power_ctrl() does: vdd_en (GPIO 69), 500 us, io_en (GPIO 21).
 	// No reset pin. Coordinates as the panel's portrait: 1536 x 2048.
@@ -24,6 +24,16 @@
 	// AMOLED, brightness set by LK; nothing here drives it yet.
 	backlight {
 		type = "soft";
+	};
+	// The motion sensor: an LSM6DS3, the LSM6DSO's older sister (its identity 0x69, the registers used here the same), on
+	// BLSP2's QUP1 pins; its turn from Samsung's st,orientation (msm8976-sec-gts210vewifi-eur-r02.dtsi).
+	imu {
+		sda = <136>;
+		scl = <137>;
+		interrupt = <142>;
+		address = <0x6b>;
+		full-scale = <4>;
+		mount = "y", "x", "z";
 	};
 	// Known by the framebuffer the shim's GOP reports: LK's continuous-splash buffer, 2048x1536 BGRX after the shim.
 	loader {
