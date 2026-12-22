@@ -5,14 +5,11 @@
  *   HAKIOS-TAP X:Y:S,...   touches, as boot-arg taps= has them (input.c)
  *   HAKIOS-SHOT      'P' the panel's picture, half its size each way, 16 bits a pixel
  */
-#include <kern/processor.h>
-#include <kern/task.h>
-#include <sys/proc_internal.h>
-#include <arm/cpu_data_internal.h>
 
 extern uint32_t hakios_ramlog_copy(uint32_t *at, char *to, uint32_t room);      /* loader_return.c */
 extern void hakios_taps(const char *taps);                                      /* input.c */
 extern uint32_t hakios_t813_scanout(void);                                      /* MiniIOMobileFramebuffer.cpp */
+extern bool hakios_who_runs(int cpu, char name[17]);                            /* prof.c: false: it is idle */
 extern bool hakios_gpu_busy(void);                                              /* adreno5.h */
 extern volatile int hakios_soc_tenths;                                          /* cpufreq.c */
 extern volatile unsigned hakios_a72_mhz, hakios_a53_mhz, hakios_gpu_mhz;
@@ -194,22 +191,11 @@ probe_thread(__unused void *p, __unused wait_result_t w)
 		looks++;
 		gpu += hakios_frames_shown > 60 && hakios_gpu_busy();
 		for (unsigned c = 0; c < topology->num_cpus && c < MAX_CPUS; c++) {
-			cpu_data_t *cd = cpu_datap((int)c);
-			thread_t t = cd != NULL ? cd->cpu_active_thread : THREAD_NULL;
-			char name[17] = "kernel";
+			char name[17];
 
-			if (t == THREAD_NULL || t == current_thread()) {
+			if (!hakios_who_runs((int)c, name)) {
 				idle[c]++;
 				continue;
-			}
-			if (t == cpu_to_processor((int)c)->idle_thread) {
-				idle[c]++;
-				continue;
-			}
-			if (get_threadtask(t) != kernel_task) {
-				void *q = get_threadtask(t) != TASK_NULL ? get_bsdtask_info(get_threadtask(t)) : NULL;
-
-				strlcpy(name, q != NULL ? proc_name_address(q) : "?", sizeof(name));
 			}
 			for (unsigned i = 0; i < PROBE_NAMES; i++) {
 				if (seen[i].count == 0) {

@@ -445,6 +445,31 @@ prof_all_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 }
 
+/* whose thread CPU runs now, into NAME; false when it runs its idle thread, or the caller (board/probe.h) */
+bool hakios_who_runs(int cpu, char name[17]);
+
+bool
+hakios_who_runs(int cpu, char name[17])
+{
+	cpu_data_t *cd = cpu_datap(cpu);
+	thread_t t = cd != NULL ? cd->cpu_active_thread : THREAD_NULL;
+	task_t task;
+	void *p;
+
+	if (t == THREAD_NULL || t == current_thread() || cpu_to_processor(cpu) == PROCESSOR_NULL ||
+	    t == cpu_to_processor(cpu)->idle_thread) {
+		return false;
+	}
+	task = get_threadtask(t);
+	if (task == kernel_task) {
+		strlcpy(name, "kernel", 17);
+	} else {
+		p = task != TASK_NULL ? get_bsdtask_info(task) : NULL;
+		strlcpy(name, p != NULL ? proc_name_address(p) : "?", 17);
+	}
+	return true;
+}
+
 void hakios_prof_start(void);
 
 void

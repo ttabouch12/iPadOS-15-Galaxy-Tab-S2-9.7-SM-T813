@@ -9,6 +9,7 @@
  */
 
 #include <kern/clock.h>
+#include <kern/cpu_data.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
