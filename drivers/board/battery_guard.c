@@ -169,7 +169,7 @@ spmi_wait(vm_offset_t chan)
 static int
 spmi_rw(bool write, unsigned addr, uint8_t *v)
 {
-	int c = spmi_chnl(0, addr >> 8);
+	int c = spmi_chnl(addr >> 16, (addr >> 8) & 0xff);       /* (bits 16 up: which of the PMICs' slaves) */
 	vm_offset_t chan;
 
 	if (c < 0) {
@@ -188,6 +188,20 @@ spmi_rw(bool write, unsigned addr, uint8_t *v)
 		*v = (uint8_t)rd(chan + 0x18);
 	}
 	return rc;
+}
+
+/* a register of the PMICs' (slave << 16 | address) for the other drivers of this tablet: 0, or what went wrong */
+int hakios_t813_spmi(bool write, unsigned addr, uint8_t *v);
+
+int
+hakios_t813_spmi(bool write, unsigned addr, uint8_t *v)
+{
+	if (core == 0) {
+		core = ml_io_map(SPMI_CORE, 0x1000);
+		chnls = ml_io_map(SPMI_CHNLS, 0x1000000);
+		obsrvr = ml_io_map(SPMI_OBSRVR, 0x1000000);
+	}
+	return core != 0 && chnls != 0 && obsrvr != 0 ? spmi_rw(write, addr, v) : -4;
 }
 
 static void

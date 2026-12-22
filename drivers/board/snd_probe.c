@@ -83,6 +83,51 @@ tz_probe(void)
 	}
 }
 
+extern int hakios_t813_spmi(bool write, unsigned addr, uint8_t *v);
+
+/*
+ * The codec's power, as Samsung's driver switches it (rt5659.c, rt5659_i2c_probe; board: msm8976-sec-gts210vewifi-eur-r02.dtsi):
+ * the supplies L5 and L9 (PM8950, slave 1), its LDO by the PMIC's gpio 7 (slave 0, 0xc600), its reset by gpio 144; 300 ms.
+ */
+static void
+codec_power(void)
+{
+	static const struct { const char *what; unsigned addr; } look[] = {
+		{ "gpio7 type", 0xc604 }, { "gpio7 subtype", 0xc605 }, { "gpio7 status", 0xc608 }, { "gpio7 mode", 0xc640 }, { "gpio7 supply", 0xc641 },
+		{ "gpio7 pull", 0xc642 }, { "gpio7 out", 0xc645 }, { "gpio7 enable", 0xc646 }, { "L5 status", 0x14408 }, { "L5 enable", 0x14446 },
+		{ "L9 status", 0x14808 }, { "L9 enable", 0x14846 }, { "L9 range", 0x14840 }, { "L9 step", 0x14841 },
+	};
+	static const struct { unsigned addr; uint8_t v; } gpio[] = {
+		{ 0xc641, 2 }, { 0xc642, 5 }, { 0xc645, 2 }, { 0xc640, 0x11 }, { 0xc646, 0x80 },         /* (an output, high, 1.8 V) */
+	};
+
+	for (int round = 0; round < 2; round++) {
+		for (unsigned i = 0; i < sizeof(look) / sizeof(look[0]); i++) {
+			uint8_t v = 0;
+			int r = hakios_t813_spmi(false, look[i].addr, &v);
+
+			say("snd: %s %#x: %#x (%d)\n", look[i].what, look[i].addr, v, r);
+		}
+		if (round == 0) {
+			uint8_t v = 0;
+
+			for (unsigned i = 0; i < sizeof(gpio) / sizeof(gpio[0]); i++) {
+				v = gpio[i].v;
+				if (hakios_t813_spmi(true, gpio[i].addr, &v) != 0) {
+					say("snd: PMIC register %#x not written\n", gpio[i].addr);
+				}
+			}
+			if (hakios_t813_spmi(false, 0x14846, &v) == 0 && (v & 0x80) == 0) {
+				v = 0x80;
+				(void)hakios_t813_spmi(true, 0x14846, &v);
+			}
+			wr(GPIO_IO(144), 2);
+			wr(GPIO_CFG(144), CFG_OUTPUT | PULL_NONE);
+			delay_for_interval(300, NSEC_PER_MSEC);
+		}
+	}
+}
+
 void
 hakios_snd_probe(void)
 {
@@ -99,11 +144,14 @@ hakios_snd_probe(void)
 		return;
 	}
 	tlmm = ml_io_map(TLMM_PHYS, 0x300000);
+	if (tlmm != 0 && on == 3) {
+		codec_power();
+	}
 	if (tlmm != 0) {
 		say("snd: RT5659 vendor %#x %#x, device %#x (want 0x10ec, 0x6311; -1: no answer)\n", codec_reg(0xfd), codec_reg(0xfe),
 		    codec_reg(0xff));
 	}
-	if (on >= 2 && (csr = ml_io_map(0x0c051000, 0x1000)) != 0) {
+	if (on == 2 && (csr = ml_io_map(0x0c051000, 0x1000)) != 0) {
 		say("snd: LPASS CSR mic mux %#x, speaker mux %#x (read by the application processor)\n", rd(csr), rd(csr + 4));
 	}
 }
