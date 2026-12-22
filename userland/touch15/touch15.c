@@ -471,9 +471,20 @@ light_text(__unused void *self, __unused void *selector, __unused long variant)
 	           sel_registerName("sharedInstanceForStyle:"), 1);
 }
 
+/*
+ * The status bar's Wi-Fi sign: shown when Wi-Fi is on, joined and "the primary interface" (SBSystemStatusWifiDataProvider's
+ * _updateWifiActive); that last is not so here (the USB network beside it, it seems), and nothing else connects this tablet.
+ */
+static bool
+wifi_is_primary(__unused void *self, __unused void *selector)
+{
+	return true;
+}
+
 static void
 light_text_start(void)
 {
+	replace("SBWiFiManager", "isPrimaryInterface", (void *)wifi_is_primary);
 	replace("SBWallpaperController", "legibilitySettingsForVariant:", (void *)light_text);
 	replace("SBWallpaperViewController", "legibilitySettingsForVariant:", (void *)light_text);
 	replace("SBWallpaperLegibilitySettingsProvider", "legibilitySettings", (void *)light_text);

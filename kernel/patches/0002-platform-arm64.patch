@@ -1816,7 +1816,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2817,6 +2895,9 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2817,12 +2895,15 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
  		panic("MSR/MRS trap (ESR 0x%llx) from kernel", esr);
  	}
@@ -1826,6 +1826,13 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
  	codes[1] = instr;
+ 
++	/* (hakios: no word to the compiler that this is not reached: it took that for "hakios_user_cache() never answers") */
+ 	exception_triage(exception, codes, numcodes);
+-	__builtin_unreachable();
+ }
+ 
+ #if __has_feature(ptrauth_calls)
 @@ -2989,7 +3070,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
