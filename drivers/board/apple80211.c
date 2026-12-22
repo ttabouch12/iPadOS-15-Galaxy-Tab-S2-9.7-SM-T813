@@ -680,7 +680,7 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 		/* (what follows the channels, to where the longer request has it) */
 		const unsigned after = offsetof(struct apple80211_scan_request, channels) + 128 * sizeof(struct apple80211_channel);
 
-		memmove(&asked->flags, (uint8_t *)asked + after, SCAN_LENGTH_15 - after);
+		memmove((uint8_t *)asked + offsetof(struct apple80211_scan_request, flags), (uint8_t *)asked + after, SCAN_LENGTH_15 - after);
 		memset((uint8_t *)asked + after, 0, offsetof(struct apple80211_scan_request, flags) - after);
 		asked->channel_count = asked->channel_count > 128 ? 128 : asked->channel_count;
 	}
