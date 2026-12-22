@@ -260,7 +260,7 @@ struct eagl {
 	GLuint vibrant, masking;        /* two more: what a colour matrix does to what is behind, and to the layer */
 	int blended;                    /* blending is off for such a draw, to be put back after it */
 	bool no_vibrant;                /* the first of the two could not be made */
-	GLint vibrant_matrix, vibrant_colours, masking_matrix, masking_colours;
+	GLint vibrant_plain, vibrant_matrix, vibrant_colours, masking_matrix, masking_colours;
 	GLbitfield unclear;             /* a glClear put off until the next draw (clear_now()), and what it was to be made with */
 	GLint unclear_box[4];
 	GLfloat unclear_colour[4];
@@ -2027,12 +2027,14 @@ static const char vibrant_fragment[] =
     "uniform lowp sampler2D texture0;\n"
     "uniform highp sampler2D behind_all;\n"
     "uniform mediump vec4 colours[5];\n"
+    "uniform bool no_picture;\n"
     "in lowp vec4 color;\n"
     "in highp vec2 texcoord;\n"
     "out highp vec4 result;\n"
     "void main() {\n"
     "  result = texelFetch(behind_all, ivec2(gl_FragCoord.xy), 0);\n"
-    "  mediump vec4 layer = color * texture(texture0, texcoord / vec2(textureSize(texture0, 0)));\n"
+    "  mediump vec4 layer = color;\n"
+    "  if (!no_picture) layer *= texture(texture0, texcoord / vec2(textureSize(texture0, 0)));\n"
     "  mediump vec4 behind = result, s = behind;\n"
     "  s.rgb = s.rgb / max(s.a, .005);\n"
     "  s = s.r * colours[0] + s.g * colours[1] + s.b * colours[2] + s.a * colours[3] + colours[4];\n"
@@ -3323,7 +3325,18 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 	 * its own memory -- nothing -- and wrote that over everything: every launch image SpringBoard
 	 * keeps came out black, and with it the zoom that opens an application the first time.
 	 */
-	if (!plain_draws || (plain_draws == 1 && e->bound[0] == 0) || reads_what_it_writes(e) ||
+	/* (a layer of one colour whose filter is the vibrant matrix -- Control Center's buttons that are off, the App Library's plates
+	 * -- has no picture: it is not to be dropped for that; joranv1/ios-sailfish found which they are) */
+	bool vibrant_colour = e->bound[0] == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && fetch_offered;
+
+	if (vibrant_colour) {
+		static unsigned told;
+
+		if (told++ < 6) {
+			say("hakios-gl: a vibrant layer of one colour: drawn without a picture\n");
+		}
+	}
+	if (!plain_draws || (plain_draws == 1 && e->bound[0] == 0 && !vibrant_colour) || reads_what_it_writes(e) ||
 	    (e->colour != 0 && e->colour == e->bound[0])) {
 		census_draw(e, function, CENSUS_NOT_DRAWN);
 		return false;
@@ -3336,7 +3349,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 		trace_function_met = 1;
 	}
 	e->blended = 0;
-	if (e->bound[0] != 0 && plain_draws != 3 && function < 90 && ((function == FUNCTION_VIBRANT_MATRIX && fetch_offered) ||
+	if ((e->bound[0] != 0 || vibrant_colour) && plain_draws != 3 && function < 90 && ((function == FUNCTION_VIBRANT_MATRIX && fetch_offered) ||
 	    function == FUNCTION_MATRIX_PREMULTIPLIED) && function_given[function] == 20) {
 		bool vibrant = function == FUNCTION_VIBRANT_MATRIX;
 
@@ -3348,6 +3361,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 			e->no_vibrant = !good;                  /* (a library without the extension: Mesa's software one) */
 			e->vibrant_matrix = glGetUniformLocation(e->vibrant, "vertex_matrix");
 			e->vibrant_colours = glGetUniformLocation(e->vibrant, "colours");
+			e->vibrant_plain = glGetUniformLocation(e->vibrant, "no_picture");
 		} else if (!vibrant && e->masking == 0) {
 			e->masking = plain_program(masking_fragment, "a colour matrix over premultiplied pixels");
 			e->masking_matrix = glGetUniformLocation(e->masking, "vertex_matrix");
@@ -3363,6 +3377,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 		glUniformMatrix4fv(vibrant ? e->vibrant_matrix : e->masking_matrix, 1, 0, e->matrix != NULL ? e->matrix : identity);
 		glUniform4fv(vibrant ? e->vibrant_colours : e->masking_colours, 5, function_values[function]);
 		if (vibrant) {
+			glUniform1i(e->vibrant_plain, vibrant_colour);
 			copy_behind(e);
 			e->vblur_bound = true;          /* (plain_draw_end() puts the units back) */
 		}

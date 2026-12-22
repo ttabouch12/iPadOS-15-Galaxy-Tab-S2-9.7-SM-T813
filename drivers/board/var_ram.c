@@ -399,6 +399,59 @@ audio_plugin(vfs_context_t ctx)
 }
 
 /*
+ * With staged_apps=1 (fs/apfs/apfs_vfsops.c) for the first time: installd and lsd are to look at /Applications again. installd does
+ * when it does not know which build it last ran on, lsd when it has no database.
+ */
+static void
+staged_forget(const char *path, vfs_context_t ctx)
+{
+	int error = unlink1(ctx, NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
+
+	hakios_say("staged_apps: %s: removed, error %d\n", path, error);
+}
+
+static void
+staged_rescan(vfs_context_t ctx)
+{
+	struct entry *next;
+	uint32_t staged = 0;
+	char *path;
+
+	if (!PE_parse_boot_argn("staged_apps", &staged, sizeof(staged)) || staged == 0 ||
+	    put(VAR "/.staged_apps", VREG, 0644, 0, 0, "1", 1, ctx) != 0) {
+		return;                         /* (there already: done) */
+	}
+	path = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
+	staged_forget(VAR "/installd/Library/MobileInstallation/LastBuildInfo.plist", ctx);
+	first = last = NULL;
+	take_directory(VAR "/containers/Data/System", ctx);
+	for (struct entry *e = first, *end = last; e != NULL; e = e->next) {
+		vnode_t there = NULLVP;
+
+		snprintf(path, MAXPATHLEN, "%s/Library/Caches", e->path);
+		if (vnode_lookup(path, 0, &there, ctx) == 0) {
+			vnode_put(there);
+			take_directory(path, ctx);
+		}
+		if (e == end) {
+			break;
+		}
+	}
+	for (struct entry *e = first; e != NULL; e = next) {
+		next = e->next;
+		if (strnstr(e->path, "com.apple.LaunchServices", MAXPATHLEN) != NULL && strnstr(e->path, ".csstore", MAXPATHLEN) != NULL) {
+			staged_forget(e->path, ctx);
+		}
+		if (e->data != NULL) {
+			kfree_data(e->data, e->data_room);
+		}
+		kfree_type(struct entry, e);
+	}
+	first = last = NULL;
+	kfree_data(path, MAXPATHLEN);
+}
+
+/*
  * Boot-arg sd_files=1: the microSD card (an APFS volume over all of it, made empty by shim/mksd.sh) as the folder "SD Card" of
  * "On My iPad" in Files. That is a directory of the group container of Files' own provider, whose name is another on every
  * installation: found by what the container's metadata says of it, once containermanagerd has made it.
@@ -532,6 +585,9 @@ hakios_var_ram_init(void)
 	uint32_t card = 0;
 	thread_t thread;
 
+	if (error == 0) {
+		staged_rescan(ctx);
+	}
 	if (error == 0 && PE_parse_boot_argn("sd_files", &card, sizeof(card)) && card != 0 &&
 	    kernel_thread_start(sd_folder, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
