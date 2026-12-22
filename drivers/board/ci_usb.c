@@ -287,6 +287,16 @@ ncm_request(uint8_t req, uint16_t value, uint16_t length, uint8_t *d, uint32_t *
 	}
 }
 
+/* en1's addresses once the computer has taken the function: 192.168.7.2/24, and 169.254.7.2/16 (a Windows computer gives
+ * itself 169.254.x.y there with no DHCP, so it reaches the tablet with no address set by an administrator) */
+static void
+addresses(__unused void *p, __unused wait_result_t w)
+{
+	delay_for_interval(200, NSEC_PER_MSEC);
+	say("usb: the computer has taken the network function (NCM): en1 up, 192.168.7.2: %d, 169.254.7.2: %d\n",
+	    hakios_net_set_ipv4(UNIT, 0xc0a80702u, 0xffffff00u), hakios_net_set_ipv4(UNIT, 0xa9fe0702u, 0xffff0000u));
+}
+
 static void
 setup(void)
 {
@@ -344,11 +354,12 @@ setup(void)
 				if (!u.link) {
 					u.link = true;
 					hakios_net_link_state_unit(UNIT, true);
-					say("usb: the computer has taken the network function (NCM): en1 up, 192.168.7.2: %d\n",
-					    hakios_net_set_ipv4(UNIT, 0xc0a80702u, 0xffffff00u));
-					/* (and 169.254.7.2/16: a Windows computer gives itself 169.254.x.y there with no DHCP, so it
-					 * reaches the tablet without anyone setting an address as administrator) */
-					say("usb: also 169.254.7.2/16: %d\n", hakios_net_set_ipv4(UNIT, 0xa9fe0702u, 0xffff0000u));
+					thread_t thread;
+
+					/* (not from here: the address' first ARP waits for this very thread to send it) */
+					if (kernel_thread_start(addresses, NULL, &thread) == KERN_SUCCESS) {
+						thread_deallocate(thread);
+					}
 				}
 			}
 		}
@@ -362,20 +373,10 @@ setup(void)
 		return;
 	}
 	if (in) {
-		static unsigned watched;
-
 		n = n > length ? length : n;
 		queue(0, true, EP0_BUF, n);                     /* data IN, then the status stage OUT */
 		queue(0, false, EP0_BUF + 0x200, 0);
-		if (watched++ < 6) {    /* (what became of the answer: t9 21.12, the computer asked again and again) */
-			delay_for_interval(3, NSEC_PER_MSEC);
-			flush(DTD(0, true), 32);
-			flush(DTD(0, false), 32);
-			flush(0, 4 * QH_SIZE);
-			say("usb: answer %u bytes: IN dTD token %#x, OUT dTD token %#x, QH IN token %#x, ENDPTSTAT %#x COMPLETE %#x PRIME %#x "
-			    "CTRL0 %#x\n", n, rd32(u.dma + DTD(0, true) + 4), rd32(u.dma + DTD(0, false) + 4), rd32(u.dma + QH(0, true) * QH_SIZE + 12),
-			    ur(ENDPTSTAT), ur(ENDPTCOMPLETE), ur(ENDPTPRIME), ur(ENDPTCTRL(0)));
-		}
+
 	} else if (length != 0) {
 		queue(0, false, EP0_BUF, length);               /* data OUT (ignored), then status IN */
 		queue(0, true, EP0_BUF + 0x200, 0);

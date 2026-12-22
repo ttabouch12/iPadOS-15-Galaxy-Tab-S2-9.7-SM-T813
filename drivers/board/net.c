@@ -123,6 +123,10 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 		    ip[9] == IPPROTO_UDP ? "UDP" : ip[9] == IPPROTO_ICMP ? "ICMP" : "protocol?", ip[12], ip[13], ip[14], ip[15],
 		    ports ? l4[0] << 8 | l4[1] : 0, ip[16], ip[17], ip[18], ip[19], ports ? l4[2] << 8 | l4[3] : 0,
 		    ip[9] == IPPROTO_TCP && ports && l4 + 14 <= end ? (l4[13] & 2 ? " SYN" : l4[13] & 1 ? " FIN" : l4[13] & 4 ? " RST" : "") : "");
+	} else if (type == ETHERTYPE_ARP) {
+		printf("net: %s %zu bytes: ARP op %u, %u.%u.%u.%u (%02x:%02x:%02x:%02x:%02x:%02x) asks/tells %u.%u.%u.%u, to %02x:..:%02x\n", way,
+		    whole, ip[7], ip[14], ip[15], ip[16], ip[17], ip[8], ip[9], ip[10], ip[11], ip[12], ip[13], ip[24], ip[25], ip[26], ip[27],
+		    frame[0], frame[5]);
 	} else {
 		printf("net: %s %zu bytes: %s (type %#x) to %02x:%02x:%02x:%02x:%02x:%02x\n", way, whole, type == ETHERTYPE_ARP ? "ARP" :
 		    type == ETHERTYPE_IPV6 ? "IPv6" : "?", type, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
@@ -471,6 +475,10 @@ hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask)
 	r.ifra_mask.sin_addr.s_addr = htonl(mask);
 	r.ifra_broadaddr.sin_addr.s_addr = htonl((address & mask) | ~mask);
 	(void)ifnet_set_flags(n->ifp, IFF_UP, IFF_UP);
+	if ((address >> 16) == 0xa9fe) {
+		/* (IPv4 link-local neighbours are only made on an interface that says so, as ipconfigd says it: SIOCARPIPLL) */
+		(void)ifnet_set_eflags(n->ifp, IFEF_ARPLL, IFEF_ARPLL);
+	}
 	if ((error = sock_socket(PF_INET, SOCK_DGRAM, 0, NULL, NULL, &so)) != 0) {
 		return error;
 	}

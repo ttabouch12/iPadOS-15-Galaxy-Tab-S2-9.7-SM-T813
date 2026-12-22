@@ -163,6 +163,8 @@ hakios_venus_boot(void)
 		return;
 	}
 	say("venus: TrustZone takes the place\n");
+	FlushPoC_DcacheRegion(region, VENUS_REGION);    /* (lines of it left in a cache by whatever ran before: gone, not later over ours) */
+	__builtin_arm_dsb(0xf);
 	for (uint32_t at = 0; at < VENUS_REGION; at += 4) {
 		wr(region + at, 0);
 	}
@@ -188,6 +190,28 @@ hakios_venus_boot(void)
 		}
 	}
 	__builtin_arm_dsb(0xf);
+	FlushPoC_DcacheRegion(region, VENUS_REGION);
+	__builtin_arm_dsb(0xf);
+	for (uint32_t i = 0; i < count; i++) {                  /* what TrustZone will read, against the files */
+		char name[24];
+		uint64_t got = 0;
+		const uint8_t *data;
+		uint32_t differ = 0;
+
+		mdt_segment(header, i, &segment);
+		snprintf(name, sizeof(name), "venus-v1.b%02u", i);
+		if (!mdt_loaded(&segment) || (data = hakios_image_file("fw", name, &got, NULL)) == NULL) {
+			continue;
+		}
+		for (uint32_t at = 0; at + 4 <= segment.file_size; at += 4) {
+			uint32_t word;
+
+			memcpy(&word, data + at, 4);
+			differ += rd(region + (segment.paddr - lowest) + at) != word;
+		}
+		say("venus: segment %u at +%#llx, %#x of %#x bytes (file %llu): %u words differ\n", i, segment.paddr - lowest, segment.file_size,
+		    segment.memory_size, got, differ);
+	}
 	if (pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer) == 0) {
 		say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE\n");
 	}
