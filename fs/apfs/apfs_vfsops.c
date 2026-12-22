@@ -25,6 +25,7 @@
 #include <libkern/OSAtomic.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
+extern void hakios_say(const char *format, ...) __printflike(1, 2);   /* board/log.h: the log of a run */
 
 static LCK_GRP_DECLARE(apfs_lck_grp, "apfs");
 
