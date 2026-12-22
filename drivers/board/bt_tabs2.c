@@ -93,7 +93,8 @@ uart_on(void)
 	wr(MR2, 3u << 4 | 1u << 2);            /* 8 bits, no parity, one stop */
 	wr(TFWR, 10);
 	wr(RFWR, 48);
-	wr(IPR, 31);
+	wr(IPR, 0x7fffff9f);                    /* (the UART itself pushes a part of a word out after so many characters of quiet, and
+	                                         * nothing says how much of it is one: never, here) */
 	wr(CR, 5);                             /* on, both ways */
 	wr(CR, 8u << 4);
 	wr(DMRX, 0xffffff);
