@@ -931,7 +931,7 @@ a72_go(unsigned from, unsigned to)
 static void
 a72_guard(void *argument, __unused wait_result_t result)
 {
-	static const int over[A72_LEVELS] = { 2000, 950, 880, 820 };   /* a level is not used from this temperature on */
+	static const int over[A72_LEVELS] = { 2000, 1020, 950, 900 };   /* a level is not used from this temperature on */
 	const unsigned most = (unsigned)(uintptr_t)argument;
 	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0;
 	int highest = -1000, t = 0;
