@@ -222,19 +222,20 @@ hakios_t813_spmi(bool write, unsigned addr, uint8_t *v)
 	return core != 0 && chnls != 0 && obsrvr != 0 ? spmi_rw(write, addr, v) : -4;
 }
 
-static void
-restart_into_twrp(void)
+/* The next reset, whoever makes it, is a warm one (memory and its log stay) and starts TWRP. */
+static bool
+next_start_is_twrp(void)
 {
-	vm_offset_t imem = ml_io_map(0x08600000, 0x1000), ps_hold = ml_io_map(0x004ab000, 0x1000);
+	vm_offset_t imem = ml_io_map(0x08600000, 0x1000);
 	uint8_t rev2 = 0, v = 0;
 	unsigned en;
 
 	core = ml_io_map(SPMI_CORE, 0x1000);
 	chnls = ml_io_map(SPMI_CHNLS, 0x1000000);
 	obsrvr = ml_io_map(SPMI_OBSRVR, 0x1000000);
-	if (imem == 0 || ps_hold == 0 || core == 0 || chnls == 0 || obsrvr == 0) {
+	if (imem == 0 || core == 0 || chnls == 0 || obsrvr == 0) {
 		say("battery: cannot restart into TWRP: nothing mapped\n");
-		return;
+		return false;
 	}
 	wr(imem + 0x65c, 0x77665502);                  /* (LK: "boot recovery") */
 	/* the PMIC's PS_HOLD reset made a warm one, which keeps IMEM (qpnp_pon_reset_config) */
@@ -253,6 +254,17 @@ restart_into_twrp(void)
 				spmi_rw(true, en, &v);
 			}
 		}
+	}
+	return true;
+}
+
+static void
+restart_into_twrp(void)
+{
+	vm_offset_t ps_hold = ml_io_map(0x004ab000, 0x1000);
+
+	if (ps_hold == 0 || !next_start_is_twrp()) {
+		return;
 	}
 	spin_us(200000);
 	__asm__ volatile ("dsb sy");
@@ -380,9 +392,43 @@ als_thread(__unused void *argument, __unused wait_result_t result)
 	}
 }
 
+/*
+ * Boot-arg t813_wdt=SECONDS: when nothing here has run for so long (the whole system stands still), the chip's watchdog
+ * (qcom,msm-watchdog at 0xb017000, 32765 ticks a second) resets it, and it starts TWRP with the log of the run still in memory: nobody
+ * has to hold buttons down, which loses that log.
+ */
+static void
+watchdog(void *seconds, __unused wait_result_t w)
+{
+	const uint32_t ticks = (uint32_t)(uintptr_t)seconds * 32765;
+	vm_offset_t wdt = ml_io_map(0x0b017000, 0x1000);
+
+	if (wdt == 0 || !next_start_is_twrp()) {
+		return;
+	}
+	wr(wdt + 0x08, 0);
+	wr(wdt + 0x10, ticks * 2);              /* (the bark is an interrupt nobody takes: never before the bite) */
+	wr(wdt + 0x14, ticks);
+	wr(wdt + 0x04, 1);
+	wr(wdt + 0x08, 1);
+	say("watchdog: %u s without a sign and the tablet starts TWRP (enabled: %#x, bite at %u)\n", ticks / 32765, rd(wdt + 0x08), rd(wdt + 0x14));
+	for (;;) {
+		wr(wdt + 0x04, 1);
+		sleep_ms(2000);
+	}
+}
+
 void
 hakios_battery_guard_init(void)
 {
+	uint32_t seconds = 0;
+	thread_t dog;
+
+	if (hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) && PE_parse_boot_argn("t813_wdt", &seconds, sizeof(seconds)) && seconds >= 10 &&
+	    seconds <= 120 && kernel_thread_start(watchdog, (void *)(uintptr_t)seconds, &dog) == KERN_SUCCESS) {
+		thread_deallocate(dog);
+	}
+
 	uint32_t on = 1, limit = BATTERY_LOW_MV;
 	thread_t thread;
 
