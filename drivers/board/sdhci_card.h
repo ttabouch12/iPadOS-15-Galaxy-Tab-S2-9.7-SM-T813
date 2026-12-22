@@ -66,7 +66,7 @@ static struct slot *slot;               /* the one being talked to: under board/
 #define MODE_READ               (1u << 4)
 #define MODE_MANY               (1u << 5)
 
-extern int _get_preemption_level(void);      /* (osfmk/arm) */
+extern boolean_t preemption_enabled(void);      /* (osfmk) */
 
 static bool
 wait_bits(vm_offset_t reg, uint32_t mask, uint32_t wanted, uint32_t us, const char *what)
@@ -158,7 +158,7 @@ wait_status(uint32_t wanted, uint32_t us)
 			return false;
 		}
 		/* (turning here took 16 % of a processor of a tablet at rest: past the shortest answers the processor is given away) */
-		if (waited > 60 && ml_get_interrupts_enabled() && _get_preemption_level() == 0) {
+		if (waited > 60 && ml_get_interrupts_enabled() && preemption_enabled()) {
 			delay_for_interval(waited > 2000 ? 200 : 50, NSEC_PER_USEC);
 		}
 	}
