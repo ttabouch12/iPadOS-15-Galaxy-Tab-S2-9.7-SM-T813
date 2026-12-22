@@ -117,10 +117,7 @@ codec_power(void)
 					say("snd: PMIC register %#x not written\n", gpio[i].addr);
 				}
 			}
-			if (hakios_t813_spmi(false, 0x14846, &v) == 0 && (v & 0x80) == 0) {
-				v = 0x80;
-				(void)hakios_t813_spmi(true, 0x14846, &v);
-			}
+			/* (L9 is the RPM's: the boot shim has asked it, rpm.c rpm_ldos()) */
 			wr(GPIO_IO(144), 2);
 			wr(GPIO_CFG(144), CFG_OUTPUT | PULL_NONE);
 			delay_for_interval(300, NSEC_PER_MSEC);

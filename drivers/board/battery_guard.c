@@ -138,19 +138,33 @@ fixed_milli(int w)
 #define SPMI_CHNLS              0x02400000UL
 #define SPMI_OBSRVR             0x02c00000UL
 
+#define SPMI_CNFG               0x0200a000UL    /* (+ 0x700, a word a channel: the processor that may write through it, 0 being this one) */
+
 static vm_offset_t core, chnls, obsrvr;
+static bool spmi_ours;                  /* the channel found last may be written through */
 
 static int
 spmi_chnl(unsigned sid, unsigned periph)
 {
 	unsigned ppid = (sid & 0xf) << 8 | (periph & 0xff);
+	static vm_offset_t cnfg;
+	int found = -1;
 
+	if (cnfg == 0) {
+		cnfg = ml_io_map(SPMI_CNFG, 0x1000);
+	}
+	/* (a peripheral can have several channels, each its own processor's: a write through another's ends the system) */
 	for (int c = 0; c < 512; c++) {
 		if (((rd(core + 0x800 + 4 * (uint64_t)c) >> 8) & 0xfff) == ppid) {
-			return c;
+			if ((rd(cnfg + 0x700 + 4 * (uint64_t)c) & 7) == 0) {
+				spmi_ours = true;
+				return c;
+			}
+			found = c;
 		}
 	}
-	return -1;
+	spmi_ours = false;
+	return found;
 }
 
 static int
@@ -175,6 +189,9 @@ spmi_rw(bool write, unsigned addr, uint8_t *v)
 
 	if (c < 0) {
 		return -3;
+	}
+	if (write && !spmi_ours) {
+		return -5;
 	}
 	if (write) {
 		chan = chnls + 0x8000UL * (uint64_t)c;
