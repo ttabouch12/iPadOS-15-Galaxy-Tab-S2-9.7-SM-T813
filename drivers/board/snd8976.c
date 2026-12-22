@@ -384,7 +384,7 @@ static bool
 apr_receive(void)
 {
 	static uint32_t p[128];
-	uint32_t at = rd(ch.theirs + AT_TAIL), head = rd(ch.theirs + AT_HEAD), have = (head - at) & (ch.fifo - 1), bytes, words, opcode;
+	uint32_t at = rd(ch.theirs + AT_TAIL), head = rd(ch.theirs + AT_HEAD), have = (head - at) & (ch.fifo - 1), bytes, words, opcode, *said;
 
 	if (have < 20) {
 		return false;
@@ -410,8 +410,9 @@ apr_receive(void)
 	flag_set(ch.mine, F_TAIL, 1);
 	ring();
 	opcode = p[4];
+	said = &p[MAX(p[0] >> 4 & 0xf, 5)];     /* (the DSP's own headers are six words long) */
 	if ((p[3] & WRITE_TOKEN) != 0 && (opcode == WRITE_DONE || opcode == BASIC_RESULT)) {
-		if (opcode == BASIC_RESULT || p[5 + 3] != 0) {
+		if (opcode == BASIC_RESULT || said[3] != 0) {
 			OSIncrementAtomic((volatile SInt32 *)&writes_bad);
 		}
 		OSIncrementAtomic((volatile SInt32 *)&writes_done);
@@ -419,11 +420,11 @@ apr_receive(void)
 	} else if (!answer.come && p[3] == answer.token) {
 		answer.opcode = opcode;
 		answer.bytes = bytes - MIN(bytes, 20);
-		memcpy(answer.words, &p[5], sizeof(answer.words));
+		memcpy(answer.words, said, sizeof(answer.words));
 		__builtin_arm_dmb(0xb);
 		answer.come = true;
 	} else if (others++ < 20) {
-		say("snd: the DSP says %#x to token %#x: %#x %#x\n", opcode, p[3], p[5], p[6]);
+		say("snd: the DSP says %#x to token %#x: %#x %#x\n", opcode, p[3], said[0], said[1]);
 	}
 	return true;
 }
