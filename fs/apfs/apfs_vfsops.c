@@ -25,7 +25,7 @@
 #include <libkern/OSAtomic.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
-extern void hakios_say(const char *format, ...) __printflike(1, 2);   /* board/log.h: the log of a run */
+extern void hakios_tl(const char *format, ...) __printflike(1, 2);    /* the log of a run (board/input.c) */
 
 static LCK_GRP_DECLARE(apfs_lck_grp, "apfs");
 
@@ -1234,7 +1234,7 @@ apfs_mountroot(mount_t mp, vnode_t devvp, vfs_context_t ctx)
 			am->am_apps = apps;
 		}
 		apfs_unlock(am);
-		hakios_say("staged_apps: /Applications is directory %llu, the staged ones' %llu\n", am->am_apps, am->am_staged);
+		hakios_tl("staged_apps: /Applications is directory %llu, the staged ones' %llu\n", am->am_apps, am->am_staged);
 	}
 	return error;
 }
