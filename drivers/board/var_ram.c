@@ -286,7 +286,7 @@ touch_library(vfs_context_t ctx)
 		uint32_t stacks = 0;
 
 		if (PE_parse_boot_argn("stack15", &stacks, sizeof(stacks)) && stacks != 0) {
-			strlcat(exec_inject_conf, "; " VAR "/hakios/libhakios-stack.dylib SpringBoard lsd containermanagerd installd mobile_installation_proxy "
+			strlcat(exec_inject_conf, "; " VAR "/hakios/libhakios-stack.dylib SpringBoard backboardd lsd containermanagerd installd mobile_installation_proxy "
 			    "mobileassetd runningboardd usermanagerd keybagd", sizeof(exec_inject_conf));
 		}
 	}
