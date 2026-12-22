@@ -43,7 +43,7 @@ static bool
 wait_for(vm_offset_t address, uint32_t mask, uint32_t value)
 {
 	for (unsigned i = 0; i < 2000; i++) {
-		if ((r32(address) & mask) == value) {
+		if ((rd(address) & mask) == value) {
 			return true;
 		}
 		sleep_us(10);
@@ -56,41 +56,41 @@ uart_on(void)
 {
 	static const uint8_t resets[] = { 1, 2, 3, 4, 7, 14 };
 
-	w32(gcc + 0x45004, r32(gcc + 0x45004) | 1u << 10);      /* the block's bus clock, by vote */
+	wr(gcc + 0x45004, rd(gcc + 0x45004) | 1u << 10);      /* the block's bus clock, by vote */
 	if (!wait_for(gcc + 0x1008, 1u << 31, 0)) {
 		return false;
 	}
 	/* 7372800 Hz: 800 MHz * 144 / 15625 */
-	w32(gcc + 0x204c, 144);
-	w32(gcc + 0x2050, ~(15625u - 144) & 0xffff);
-	w32(gcc + 0x2054, ~15625u & 0xffff);
-	w32(gcc + 0x2048, 2u << 12 | 1u << 8 | 1);
-	w32(gcc + 0x2044, r32(gcc + 0x2044) | 1);
+	wr(gcc + 0x204c, 144);
+	wr(gcc + 0x2050, ~(15625u - 144) & 0xffff);
+	wr(gcc + 0x2054, ~15625u & 0xffff);
+	wr(gcc + 0x2048, 2u << 12 | 1u << 8 | 1);
+	wr(gcc + 0x2044, rd(gcc + 0x2044) | 1);
 	if (!wait_for(gcc + 0x2044, 1, 0)) {
 		return false;
 	}
-	w32(gcc + 0x203c, r32(gcc + 0x203c) | 1);
+	wr(gcc + 0x203c, rd(gcc + 0x203c) | 1);
 	if (!wait_for(gcc + 0x203c, 1u << 31, 0)) {
 		return false;
 	}
 	for (unsigned i = 0; i < 4; i++) {      /* function 2; what comes in is pulled up */
-		w32(tlmm + i * 0x1000, 2u << 2 | 3u << 6 | (i == 1 || i == 2 ? 3 : 0));
+		wr(tlmm + i * 0x1000, 2u << 2 | 3u << 6 | (i == 1 || i == 2 ? 3 : 0));
 	}
 	for (unsigned i = 0; i < sizeof(resets); i++) {
-		w32(CR, (uint32_t)resets[i] << 4);
+		wr(CR, (uint32_t)resets[i] << 4);
 	}
-	w32(IMR, 0);
-	w32(DMEN, 0);
-	w32(CSR, 0xcc);                         /* 7372800 / 4 / 16 = 115200 */
-	w32(MR1, 1u << 7 | 1u << 6 | 48);       /* both hold the other when they are full */
-	w32(MR2, 3u << 4 | 1u << 2);            /* 8 bits, no parity, one stop */
-	w32(TFWR, 10);
-	w32(RFWR, 48);
-	w32(IPR, 31);
-	w32(CR, 5);                             /* on, both ways */
-	w32(CR, 8u << 4);
-	w32(DMRX, 0xffffff);
-	w32(CR, 5u << 8);
+	wr(IMR, 0);
+	wr(DMEN, 0);
+	wr(CSR, 0xcc);                         /* 7372800 / 4 / 16 = 115200 */
+	wr(MR1, 1u << 7 | 1u << 6 | 48);       /* both hold the other when they are full */
+	wr(MR2, 3u << 4 | 1u << 2);            /* 8 bits, no parity, one stop */
+	wr(TFWR, 10);
+	wr(RFWR, 48);
+	wr(IPR, 31);
+	wr(CR, 5);                             /* on, both ways */
+	wr(CR, 8u << 4);
+	wr(DMRX, 0xffffff);
+	wr(CR, 5u << 8);
 	return true;
 }
 
@@ -100,9 +100,9 @@ uart_send(const uint8_t *data, unsigned length)
 	if (!wait_for(SR, 1u << 3, 1u << 3)) {
 		return false;
 	}
-	w32(CR, 3u << 8);
-	w32(NCF_TX, length);
-	(void)r32(NCF_TX);
+	wr(CR, 3u << 8);
+	wr(NCF_TX, length);
+	(void)rd(NCF_TX);
 	for (unsigned i = 0; i < length; i += 4) {
 		uint32_t word = 0;
 
@@ -112,7 +112,7 @@ uart_send(const uint8_t *data, unsigned length)
 		if (!wait_for(SR, 1u << 2, 1u << 2)) {
 			return false;
 		}
-		w32(TF, word);
+		wr(TF, word);
 	}
 	return wait_for(SR, 1u << 3, 1u << 3);
 }
@@ -124,24 +124,24 @@ uart_take(uint8_t *data, unsigned room, unsigned ms)
 	unsigned got = 0;
 
 	for (unsigned i = 0; i < ms * 10; i++) {
-		unsigned count = r32(SR) & 1 ? 4 : r32(RXFS) >> 7 & 7;
+		unsigned count = rd(SR) & 1 ? 4 : rd(RXFS) >> 7 & 7;
 
 		if (count == 0) {
 			sleep_us(100);
 			continue;
 		}
-		if (!(r32(SR) & 1)) {           /* (less than a word: pushed out) */
-			w32(CR, 4u << 8);
+		if (!(rd(SR) & 1)) {           /* (less than a word: pushed out) */
+			wr(CR, 4u << 8);
 		}
-		uint32_t word = r32(RF);
+		uint32_t word = rd(RF);
 
 		for (unsigned k = 0; k < count && k < 4 && got < room; k++) {
 			data[got++] = (uint8_t)(word >> 8 * k);
 		}
 		if (count < 4) {
-			w32(CR, 8u << 4);
-			w32(DMRX, 0xffffff);
-			w32(CR, 5u << 8);
+			wr(CR, 8u << 4);
+			wr(DMRX, 0xffffff);
+			wr(CR, 5u << 8);
 		}
 	}
 	return got;
@@ -156,18 +156,18 @@ bt_thread(void *after, __unused wait_result_t w)
 	gcc = ml_io_map(0x01800000, 0x80000);
 	tlmm = ml_io_map(0x01000000, 0x300000);
 	uart = ml_io_map(0x078af000, 0x200);
-	say("bt: pins %#x %#x %#x %#x, enable %#x\n", r32(tlmm), r32(tlmm + 0x1000), r32(tlmm + 0x2000), r32(tlmm + 0x3000),
-	    r32(tlmm + 20 * 0x1000));
+	say("bt: pins %#x %#x %#x %#x, enable %#x\n", rd(tlmm), rd(tlmm + 0x1000), rd(tlmm + 0x2000), rd(tlmm + 0x3000),
+	    rd(tlmm + 20 * 0x1000));
 	if (!uart_on()) {
-		say("bt: the UART's clocks do not come: %#x %#x\n", r32(gcc + 0x2044), r32(gcc + 0x203c));
+		say("bt: the UART's clocks do not come: %#x %#x\n", rd(gcc + 0x2044), rd(gcc + 0x203c));
 		return;
 	}
-	w32(tlmm + 20 * 0x1000 + 4, 0);         /* off, then on */
-	w32(tlmm + 20 * 0x1000, 1u << 9);
+	wr(tlmm + 20 * 0x1000 + 4, 0);         /* off, then on */
+	wr(tlmm + 20 * 0x1000, 1u << 9);
 	sleep_ms(20);
-	w32(tlmm + 20 * 0x1000 + 4, 2);
+	wr(tlmm + 20 * 0x1000 + 4, 2);
 	sleep_ms(150);
-	say("bt: enabled; it %s\n", r32(tlmm + 2 * 0x1000 + 4) & 1 ? "holds us back (CTS)" : "is ready to hear (CTS)");
+	say("bt: enabled; it %s\n", rd(tlmm + 2 * 0x1000 + 4) & 1 ? "holds us back (CTS)" : "is ready to hear (CTS)");
 	for (unsigned i = 0; i < 3; i++) {
 		uint8_t answer[48];
 		bool sent = uart_send(version, sizeof(version));
@@ -177,7 +177,7 @@ bt_thread(void *after, __unused wait_result_t w)
 		for (unsigned k = 0; k < got; k++) {
 			snprintf(text + 3 * k, 4, "%02x ", answer[k]);
 		}
-		say("bt: asked its version: %s, %u bytes back: %s(SR %#x)\n", sent ? "sent" : "NOT SENT", got, text, r32(SR));
+		say("bt: asked its version: %s, %u bytes back: %s(SR %#x)\n", sent ? "sent" : "NOT SENT", got, text, rd(SR));
 		if (got != 0) {
 			break;
 		}
