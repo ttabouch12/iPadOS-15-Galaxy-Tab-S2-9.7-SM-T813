@@ -3822,13 +3822,18 @@ static const char fragment_start[] =
  * "out" or "inout". The shader's main() is given another name and called from one that reads
  * that variable before and writes it after.
  */
+/*
+ * What is written is held to 0..1 by the shader: the Adreno 510 does not hold it when it blends into 8 bits a part, 1.01 (a
+ * bright backdrop and the dither CoreAnimation adds to it) comes out as 0 -- Control Center's tiles over orange were green,
+ * those over white black (22.12).
+ */
 static const char fragment_plain[] =
     "layout(location = 0) out highp vec4 hakios_colour;\n"
     "#define main hakios_main\n"
     "#line 1\n";
 static const char fragment_plain_end[] =
     "\n#undef main\n"
-    "void main() { hakios_main(); hakios_colour = hakios_data[0]; }\n";
+    "void main() { hakios_main(); hakios_colour = clamp(hakios_data[0], 0., 1.); }\n";
 static const char fragment_fetch[] =
     "layout(location = 0) inout highp vec4 hakios_colour;\n"
     "highp vec4 hakios_last[1];\n"
@@ -3837,7 +3842,7 @@ static const char fragment_fetch[] =
     "#line 1\n";
 static const char fragment_fetch_end[] =
     "\n#undef main\n"
-    "void main() { hakios_last[0] = hakios_colour; hakios_main(); hakios_colour = hakios_data[0]; }\n";
+    "void main() { hakios_last[0] = hakios_colour; hakios_main(); hakios_colour = clamp(hakios_data[0], 0., 1.); }\n";
 static const char vertex_start[] =
     "#define attribute in\n"
     "#define varying out\n"
