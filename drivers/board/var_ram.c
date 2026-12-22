@@ -54,7 +54,10 @@ static const char *const left_out[] = { VAR "/staged_system_apps", VAR "/MobileA
 /* daemons that fill this memory and nothing waits for (ramfs logs, QEMU 2026-12-20): logd_helper copies the shared
  * cache's log text (77 MB), analyticsd grows config.sqlite-wal past 45 MB, awdd its persistent.db; watchdogd traps (BRK) at start and is restarted forever: no hardware watchdog of ours */
 #define DISABLED        PLIST("<key>com.apple.logd_helper</key><true/><key>com.apple.analyticsd</key><true/>" \
-	"<key>com.apple.awdd</key><true/><key>com.apple.watchdogd</key><true/>")
+	"<key>com.apple.awdd</key><true/><key>com.apple.watchdogd</key><true/>" \
+	/* (studies photographs and what one does, for Siri and memories: nearly half a core for a minute after every start) */ \
+	"<key>com.apple.mediaanalysisd</key><true/><key>com.apple.photoanalysisd</key><true/><key>com.apple.triald</key><true/>" \
+	"<key>com.apple.suggestd</key><true/><key>com.apple.siriknowledged</key><true/>")
 #define SETUP_DONE      PLIST("<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/><key>ForceNoBuddy</key><true/>" \
 	"<key>SetupVersion</key><integer>99</integer><key>SetupState</key><string>SetupUsingAssistant</string>" \
 	"<key>SetupLastExit</key><date>2026-10-01T00:00:00Z</date>")
