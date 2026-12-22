@@ -30,6 +30,7 @@ extern void hakios_battery_guard_init(void);
 extern void hakios_ci_usb_init(void);
 extern void hakios_snd_probe(void);
 extern void hakios_snd8976_init(void);
+extern void hakios_bt_tabs2_init(void);
 extern void hakios_venus_boot(void);              /* board/ci_usb.c */      /* board/battery_guard.c */             /* board/sdio.c */
 
 extern void hakios_bt_uart_init(void);
@@ -140,6 +141,7 @@ hakios_drivers_init(void)
 	}
 	hakios_net_init();             /* en0, if something carries its frames */
 	hakios_ci_usb_init();          /* boot-arg usb_net=1: the Tab S2 USB port as a network adapter (en1) */
+	hakios_bt_tabs2_init();         /* boot-arg bt=N: the Tab S2's Bluetooth, asked who it is */
 	hakios_snd8976_init();          /* boot-arg snd=1: the Tab S2's sound, through its audio DSP */
 	hakios_snd_probe();            /* boot-arg snd_probe=1|2: is the Tab S2's codec there, is LPASS reachable */
 	hakios_venus_boot();           /* boot-arg venus_boot=1: the Tab S2's video core started with its firmware (TrustZone PAS 9) */
