@@ -32,6 +32,7 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 
 #define HAKIOS_TLMM             tlmm
 #include "tlmm.h"
+#include "i2c_gpio.h"
 
 #define POLL_MS                 20
 #define PIN_VOLUME_UP           113
@@ -90,6 +91,61 @@ begin(void)
 	return true;
 }
 
+/*
+ * The two keys beside home, Recents and Back: a TC350K on pins of its own (Samsung's tc350k.c: register 0 says what
+ * happened, a bit each: 0 Recents down, 1 Back down, 4 and 5 up again; its line is low while it has something to say).
+ * iPadOS has neither: Recents presses home twice (the application switcher), Back swipes in from the left edge.
+ */
+#define PIN_TOUCHKEYS_LINE      131
+#define PIN_TOUCHKEYS_ON        106
+#define TOUCHKEYS               0x20
+#define TOUCHKEYS_LIGHT         0x10
+static struct i2c_gpio touchkeys_bus = { .sda = 6, .scl = 7 };
+static bool touchkeys;
+
+static void
+touchkeys_start(void)
+{
+	uint8_t firmware = 0;
+	const uint8_t light = TOUCHKEYS_LIGHT;
+
+	gpio_configure(PIN_TOUCHKEYS_LINE, 0, PULL_UP, 2, false);
+	gpio_configure(PIN_TOUCHKEYS_ON, 0, PULL_NONE, 2, true);
+	wr(GPIO_IO(PIN_TOUCHKEYS_ON), 2);
+	sleep_ms(300);
+	touchkeys = i2c_gpio_take(&touchkeys_bus) && i2c_gpio_read_regs(&touchkeys_bus, TOUCHKEYS, 1, &firmware, 1);
+	if (touchkeys) {
+		(void)i2c_gpio_write_regs(&touchkeys_bus, TOUCHKEYS, 0, &light, 1);
+	}
+	say("keys: Recents and Back: %s (firmware 0x%x)\n", touchkeys ? "ready" : "no answer", firmware);
+}
+
+static void
+touchkeys_look(void)
+{
+	uint8_t what = 0;
+
+	if (gpio_get(PIN_TOUCHKEYS_LINE) || !i2c_gpio_read_regs(&touchkeys_bus, TOUCHKEYS, 0, &what, 1) || what == 0) {
+		return;
+	}
+	say("keys: Recents and Back say 0x%x\n", what);
+	if (what & 1) {
+		for (unsigned i = 0; i < 2; i++) {
+			hakios_touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_HOME, 0, 0);
+			sleep_ms(50);
+			hakios_touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_HOME, 0, 0);
+			sleep_ms(90);
+		}
+	} else if (what & 2) {
+		hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, 40, 32768);
+		for (uint32_t i = 1; i <= 14; i++) {
+			sleep_ms(8);
+			hakios_touch_post(HAKIOS_TOUCH_MOVE, 0, 40 + i * 2900, 32768);
+		}
+		hakios_touch_post(HAKIOS_TOUCH_UP, 0, 40 + 14 * 2900, 32768);
+	}
+}
+
 static void
 gpio_keys_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -107,7 +163,11 @@ gpio_keys_thread(__unused void *parameter, __unused wait_result_t result)
 	pmic_find();
 	sleep_ms(POLL_MS);
 	say("keys: ready: home, volume up%s\n", pmic != 0 ? ", power, volume down" : "");
+	touchkeys_start();
 	while (begin()) {
+		if (touchkeys) {
+			touchkeys_look();
+		}
 		uint32_t now = (uint32_t)!gpio_get(PIN_VOLUME_UP) | (uint32_t)!gpio_get(PIN_HOME) << 1;
 		int more = pmic != 0 ? pmic_keys() : 0;
 
