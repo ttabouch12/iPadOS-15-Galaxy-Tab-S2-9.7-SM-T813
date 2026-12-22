@@ -1805,7 +1805,17 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  #if CONFIG_SPTM
  	// Lockdown should only be initiated for kernel exceptions
  	assert(!(is_user && did_initiate_panic_lockdown));
-@@ -1010,6 +1084,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -950,6 +1024,9 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ 		break;
+ 
+ 	case ESR_EC_MSR_TRAP:
++		if (is_user && hakios_user_cache(state, esr)) {
++			break;                  /* (here: handle_msr_trap() is not expected to come back) */
++		}
+ 		handle_msr_trap(state, esr);
+ 		break;
+ /**
+@@ -1010,6 +1087,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  			break;
  		}
  #endif /* CONFIG_XNUPOST */
@@ -1816,24 +1826,15 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2817,12 +2895,15 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2817,7 +2898,6 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
  		panic("MSR/MRS trap (ESR 0x%llx) from kernel", esr);
  	}
-+	if (hakios_user_cache(state, esr)) {
-+		return;
-+	}
- 
+-
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
  	codes[1] = instr;
  
-+	/* (hakios: no word to the compiler that this is not reached: it took that for "hakios_user_cache() never answers") */
- 	exception_triage(exception, codes, numcodes);
--	__builtin_unreachable();
- }
- 
- #if __has_feature(ptrauth_calls)
-@@ -2989,7 +3070,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2989,7 +3069,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
@@ -1845,7 +1846,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3320,31 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3319,31 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  
