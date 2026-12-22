@@ -38,6 +38,7 @@
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);   /* the kernel's log beside the console (input.c) */
 
 /* (the loader's log as well: this runs early, and the kernel's own log of a run keeps only its end) */
+extern void hakios_t813_to_twrp(void);           /* battery_guard.c */
 #define tell hakios_say
 
 /*
@@ -943,7 +944,12 @@ a72_go(unsigned from, unsigned to)
 static void
 a72_guard(void *argument, __unused wait_result_t result)
 {
-	static const int over[A72_LEVELS] = { 2000, 1020, 950, 900 };   /* a level is not used from this temperature on */
+	/*
+	 * a level is not used from this temperature on. (Until 22.12.2026 102, 95 and 90 degrees: every run peaked at 95 to 103, and
+	 * the firmware pulls its reset at 105 -- a join of a Wi-Fi network on top of that ended one so.)
+	 */
+	static const int over[A72_LEVELS] = { 2000, 820, 760, 700 };
+	unsigned hot = 0;
 	const unsigned most = (unsigned)(uintptr_t)argument;
 	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0, failed = 0;
 	int highest = -1000, t = 0;
@@ -965,6 +971,18 @@ a72_guard(void *argument, __unused wait_result_t result)
 			if (cap < most && t < over[cap + 1] - 40) {
 				cap++;
 			}
+		}
+		if (want == 1 && t >= 650) {
+			want = 0;                       /* nobody waits for anything: warm is enough */
+		}
+		if (t >= 1000) {
+			/* the end of the run while there still is one, with its log; two readings, not a stray one */
+			if (ticks % 12 == 1 && ++hot == 3) {
+				tell("soc: %d.%d C: TOO HOT: back to the boot loader\n", t / 10, t % 10);
+				hakios_t813_to_twrp();
+			}
+		} else {
+			hot = 0;
 		}
 		want = MIN(want, cap);
 		if (want != at) {
