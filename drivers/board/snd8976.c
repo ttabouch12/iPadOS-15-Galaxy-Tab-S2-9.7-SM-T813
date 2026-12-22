@@ -9,7 +9,9 @@
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
+#include <kern/processor.h>
 #include <kern/thread.h>
+#include <kern/cpu_data.h>
 #include <libkern/libkern.h>
 #include <libkern/OSAtomic.h>
 #include <mach/mach_types.h>
