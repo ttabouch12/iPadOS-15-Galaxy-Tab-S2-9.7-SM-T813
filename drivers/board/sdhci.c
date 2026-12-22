@@ -302,9 +302,12 @@ sd_thread(void *parameter, __unused wait_result_t result)
 		    devfs_make_node(makedev(sd_cmajor, unit), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0600, "%s", raw) != NULL;
 	}
 	if (there && mine == &slots[1] && slots[2].sectors != 0) {
-		slots[2].hc = mine->hc;
-		slots[2].core = mine->core;
-		slots[2].address = mine->address;
+		struct slot window = *mine;
+
+		window.name = slots[2].name;
+		window.first = slots[2].first;
+		window.sectors = slots[2].sectors;
+		slots[2] = window;
 		slots[2].ready = devfs_make_node(makedev(sd_bmajor, 2), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0600, "emmcvar") != NULL &&
 		    devfs_make_node(makedev(sd_cmajor, 2), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0600, "remmcvar") != NULL;
 		say("sd: /dev/emmcvar: %llu MB from sector %llu on\n", slots[2].sectors >> 11, slots[2].first);
