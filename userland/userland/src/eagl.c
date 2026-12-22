@@ -329,6 +329,7 @@ static float trace_place[4];                    /* boot-arg gltrace_place=X0,Y0,
 static int trace_placed, trace_placing;         /* ... is set; ... and this frame is one of them */
 static int trace_look;                          /* boot-arg gltrace_look=1: ... and what each of them left in the middle of itself */
 static int trace_hunt;                          /* boot-arg glhunt=1: the first draws that leave green where red should be (see hunt()) */
+static uint64_t trace_heavy;                    /* boot-arg gltrace_heavy=SEC (frame_begin()) */
 static int trace_small;                         /* boot-arg gltrace_small=1: only what is drawn into pictures smaller than the screen */
 static int trace_shaders;                       /* boot-arg gltrace_shaders=1: the text of the shaders of every program that draws */
 static int trace_uniforms_on;                   /* boot-arg gltrace_uniforms=1: and what every traced draw gave its program */
@@ -1171,6 +1172,17 @@ frame_begin(struct eagl *e)
 		trace_function_met = 0;
 		trace_function = -1;
 	}
+	/* gltrace_heavy=SEC: from that time of the kernel's clock on, the first frame after one of nearly the most draws seen until then */
+	if (trace_heavy != 0 && e->began >= 150000000) {
+		static unsigned most;
+
+		most = e->last_draws > most ? e->last_draws : most;
+		if (e->began >= trace_heavy && e->last_draws * 4 >= most * 3) {
+			say("hakios-gl: gltrace_heavy: the last frame had %u draws, the most is %u\n", e->last_draws, most);
+			trace_left = trace_frames;
+			trace_heavy = 0;
+		}
+	}
 	trace_placing = 0;
 	if (trace_left != 0) {
 		trace_left--;
@@ -1352,9 +1364,40 @@ count_spans(struct eagl *e, GLenum mode, GLsizei count)
 }
 
 /* Something is about to be drawn into the framebuffer that is bound. */
+/*
+ * A picture of another colour space than the display's is converted by CoreAnimation as it draws it, a power of each part and a
+ * place in a cube of colours for every pixel of every frame: the wallpaper alone, 3 million of them, took the Adreno 510 16 ms, a whole
+ * frame's time (22.12). The spaces are those of Apple's displays, which this panel is not. A picture of more than 1024 across in 8
+ * bits a part is drawn as it is; what is smaller (icons, gradients in half floats) is converted. Boot-arg glconvert=1: everything.
+ */
+static int convert_all;
+static GLint convert_at[256];           /* where a program has it said , and 1 (0: it does not ask) */
+static signed char convert_is[256];
+static struct { GLuint name; bool big; } sizes[1024];
+
+static void
+conversion_needed(struct eagl *e)
+{
+	const unsigned p = e->program % 256;
+	signed char want;
+
+	if (e->program == 0 || convert_at[p] <= 0) {
+		return;
+	}
+	want = !(sizes[e->bound[0] % 1024].name == e->bound[0] && sizes[e->bound[0] % 1024].big) || convert_all;
+	if (convert_is[p] != want) {
+		if (convert_is[p] < 0) {
+			say("hakios-gl: program %u converts colours: %s now\n", e->program, want ? "so" : "not");
+		}
+		convert_is[p] = want;
+		glUniform1f(convert_at[p] - 1, want);
+	}
+}
+
 static void
 drawing(struct eagl *e)
 {
+	conversion_needed(e);
 	struct image *image;
 
 	frame_begin(e);
@@ -3775,6 +3818,10 @@ my_glTexImage2D(void *context, GLenum target, GLint level, GLint internal, GLsiz
 	if (target == GL_TEXTURE_2D && e->unit < 8) {
 		group_forget(e, e->bound[e->unit]);
 	}
+	if (target == GL_TEXTURE_2D && level == 0 && e->unit < 8) {
+		sizes[e->bound[e->unit] % 1024].name = e->bound[e->unit];
+		sizes[e->bound[e->unit] % 1024].big = width > 1024 && height > 1024 && type == GL_UNSIGNED_BYTE;
+	}
 	uint64_t began = slow_calls_us != 0 ? now_us() : 0;
 	glTexImage2D(target, level, (GLint)internal_format((GLenum)internal, format), width, height, border, format, type, pixels);
 	if (began != 0 && now_us() - began >= slow_calls_us) {
@@ -4180,6 +4227,32 @@ my_glShaderSource(void *context, GLuint shader, GLsizei count, const GLchar *con
 		line[0] = line[1] = '/';
 		extensions++;
 	}
+	/* (conversion_needed()) */
+	if (fragment) {
+		static const char *const begins[] = { "  {\n    lowp vec4 c = s", "  {\n    lowp vec3 c = s" };
+
+		for (unsigned i = 0; i < 2; i++) {
+			char *block = strstr(text, begins[i]);
+
+			if (block != NULL && strstr(block, "colorP") != NULL) {
+				char *with = calloc(1, 2 * size + 256);
+
+				if (with != NULL) {
+					/* (the text's own room, and the head behind it, moved along) */
+					strncpy(with, text, (size_t)(block - text));
+					strcat(with, "  if (hakios_convert > .5) ");
+					strcat(with, block + 2);
+					strcpy(with + size + 128, "");
+					strcat(with + size + 128, head);
+					free(text);
+					text = with;
+					head = with + size + 128;
+					strcat(head, "uniform highp float hakios_convert;\n");
+				}
+				break;
+			}
+		}
+	}
 	parts[0] = head;
 	parts[3] = text;
 	if (fragment) {
@@ -4238,6 +4311,8 @@ my_glLinkProgram(void *context, GLuint program)
 	glLinkProgram(program);
 	glGetProgramiv(program, GL_LINK_STATUS, &good);
 	e->programs++;
+	convert_at[program % 256] = good ? glGetUniformLocation(program, "hakios_convert") + 1 : 0;
+	convert_is[program % 256] = -1;
 	if (!good) {
 		glGetProgramInfoLog(program, sizeof(said), NULL, said);
 		say("hakios-gl: A PROGRAM DOES NOT LINK (program %u): %s\n", program, said);
@@ -4565,6 +4640,9 @@ install(void)
 		if ((argument = strstr(arguments, "gltrace_up=")) != NULL) {        /* (the same, by the kernel's clock) */
 			trace_at = strtoull(argument + 11, NULL, 10) * 1000000;
 		}
+		if ((argument = strstr(arguments, "gltrace_heavy=")) != NULL) {
+			trace_heavy = strtoull(argument + 14, NULL, 10) * 1000000;
+		}
 		if ((argument = strstr(arguments, "gltrace_draws=")) != NULL) {
 			trace_draws = (unsigned)strtoul(argument + 14, NULL, 10);
 		}
@@ -4579,6 +4657,7 @@ install(void)
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
 		every_flush = strstr(arguments, "glflush=1") != NULL;
+		convert_all = strstr(arguments, "glconvert=1") != NULL;
 		trace_small = strstr(arguments, "gltrace_small=1") != NULL;
 		trace_hunt = strstr(arguments, "glhunt=1") != NULL ? 6 : 0;
 		function_numbers = strstr(arguments, "glnumbers=1") != NULL;
@@ -4651,7 +4730,7 @@ install(void)
 		}
 		say("hakios-gl: a frame is waited for %s\n", wait_for_frames ? "here, before it is handed to the display" :
 		    "by the display's driver, not here");
-		setenv("FD_MESA_DEBUG", "sysmem", 1);  /* (whole frames of few layers: tiles cost the Adreno 510 twice the time) */
+		setenv("FD_MESA_DEBUG", "sysmem,ttile", 1);  /* (tiled textures: a third less of the GPU a frame; whole frames of few layers: tiles cost the Adreno 510 twice the time) */
 		for (argument = arguments; (argument = strstr(argument, "glenv=")) != NULL; argument += 6) {
 			char setting[128];
 			size_t length = strcspn(argument + 6, " ");
