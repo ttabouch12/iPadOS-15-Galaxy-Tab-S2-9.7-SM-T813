@@ -294,7 +294,7 @@ graphics_library(vfs_context_t ctx)
 	static const struct { const char *dir, *name; } files[] = {
 		{ "lib", "libOSMesa.8.dylib" }, { "lib", "libhakios-gl.dylib" },
 		{ "lib", "libhakios-video15.dylib" },           /* mediaserverd: the video core for VideoToolbox (userland/video15) */
-		{ "fw", "venus-test.vec" },                     /* ... and the film of its test */
+		{ "fw", "venus-test.vec" }, { "fw", "venus-test2.vec" },    /* ... and the films of its test */
 	};
 
 	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {

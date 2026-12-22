@@ -335,7 +335,9 @@ create_instance(__unused uint32_t codec, CFAllocatorRef allocator, void **out)
 
 /* ---- boot-arg vt_test=1: the kernel's test film through VideoToolbox, as a player would --------------------------------- */
 
-static unsigned test_got, test_wrong;
+static unsigned test_got, test_wrong, test_same, test_frames;
+static const uint32_t *test_want;                /* the reference decoder's hashes, in the order shown; NULL: only the time is measured */
+static uint8_t test_used[600];
 
 static void
 test_picture(__unused void *a, void *source, OSStatus status, __unused VTDecodeInfoFlags flags, CVImageBufferRef image,
@@ -348,10 +350,32 @@ test_picture(__unused void *a, void *source, OSStatus status, __unused VTDecodeI
 		return;
 	}
 	test_got++;
+	if (test_want != NULL && CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) == 0) {
+		uint32_t h = 2166136261u;
+
+		for (size_t plane = 0; plane < 2; plane++) {
+			const uint8_t *row = CVPixelBufferGetBaseAddressOfPlane(image, plane);
+			const size_t rows = CVPixelBufferGetHeight(image) / (plane + 1), words = CVPixelBufferGetWidth(image) / 4;
+
+			for (size_t y = 0; y < rows; y++, row += CVPixelBufferGetBytesPerRowOfPlane(image, plane)) {
+				for (size_t x = 0; x < words; x++) {
+					h = (h ^ ((const uint32_t *)(const void *)row)[x]) * 16777619u;
+				}
+			}
+		}
+		CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+		for (unsigned i = 0; i < test_frames && i < sizeof(test_used); i++) {
+			if (!test_used[i] && test_want[i] == h) {
+				test_used[i] = 1;
+				test_same++;
+				break;
+			}
+		}
+	}
 }
 
 static void *
-test(__unused void *nothing)
+test_film(const char *path, bool compare)
 {
 	int fd;
 	struct stat st;
@@ -365,8 +389,9 @@ test(__unused void *nothing)
 	uint64_t began;
 	int error;
 
-	sleep(20);
-	fd = open("/private/var/hakios/venus-test.vec", O_RDONLY);
+	test_got = test_wrong = test_same = 0;
+	memset(test_used, 0, sizeof(test_used));
+	fd = open(path, O_RDONLY);
 	if (fd < 0 || fstat(fd, &st) != 0 || (head = malloc((size_t)st.st_size)) == NULL ||
 	    read(fd, head, (size_t)st.st_size) != st.st_size) {
 		say("hakios: vt_test: no film (%s)\n", strerror(errno));
@@ -374,6 +399,8 @@ test(__unused void *nothing)
 	}
 	const uint32_t frames = head[3];
 
+	test_frames = frames;
+	test_want = compare ? head + 4 : NULL;
 	lengths = head + 4 + frames;
 	unit = (const uint8_t *)(lengths + frames);
 	mach_timebase_info(&base_);
@@ -440,8 +467,24 @@ test(__unused void *nothing)
 
 	say("hakios: vt_test: %u OF %u PICTURES THROUGH VIDEOTOOLBOX in %.0f ms (%.1f a second), %u wrong\n", test_got, frames, ms,
 	    frames * 1000. / ms, test_wrong);
+	if (compare) {
+		say("hakios: vt_test: %u OF %u THE SAME TO THE BIT as the reference decoder's\n", test_same, frames);
+	}
 	VTDecompressionSessionInvalidate(session);
 	CFRelease(session);
+	CFRelease(format);
+	free(head);
+	close(fd);
+	return NULL;
+}
+
+static void *
+test(__unused void *nothing)
+{
+	sleep(20);
+	for (int i = 0; i < 4; i++) {
+		(void)test_film(i < 2 ? "/private/var/hakios/venus-test.vec" : "/private/var/hakios/venus-test2.vec", i & 1);
+	}
 	return NULL;
 }
 
