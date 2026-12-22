@@ -244,7 +244,7 @@ probe_start(void)
 {
 	thread_t t;
 
-	if (kernel_thread_start_priority(probe_thread, NULL, BASEPRI_KERNEL, &t) == KERN_SUCCESS) {
+	if (kernel_thread_start(probe_thread, NULL, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 	}
 	if (kernel_thread_start(probe_touches, NULL, &t) == KERN_SUCCESS) {

@@ -156,7 +156,7 @@ wait_status(uint32_t wanted, uint32_t us)
 			return false;
 		}
 		/* (turning here took 16 % of a processor of a tablet at rest: past the shortest answers the processor is given away) */
-		if (waited > 60 && ml_get_interrupts_enabled() && get_preemption_level() == 0) {
+		if (waited > 60 && ml_get_interrupts_enabled() && _get_preemption_level() == 0) {
 			delay_for_interval(waited > 2000 ? 200 : 50, NSEC_PER_USEC);
 		}
 	}
