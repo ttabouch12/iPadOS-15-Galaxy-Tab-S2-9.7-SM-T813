@@ -394,7 +394,7 @@ tour(void *after, __unused wait_result_t w)
 	/* boot-arg tour_end=1: four times to and fro, then Control Center pulled down and left open (for the picture at the run's
 	 * end); 2: Settings, from the dock, instead; 3: Control Center at once; 4: the notifications at once; 5: Control Center and its brightness slider */
 	PE_parse_boot_argn("tour_end", &end, sizeof(end));
-	for (unsigned i = 0; end == 0 || (end < 3 && i < 4); i++) {
+	for (unsigned i = 0; end == 0 || ((end < 3 || end == 6) && i < 4); i++) {
 		tour_swipe(52000, 30000, 10000, 30000);
 		tour_swipe(10000, 30000, 52000, 30000);
 	}
@@ -408,6 +408,13 @@ tour(void *after, __unused wait_result_t w)
 		}
 	} else if (end == 2) {
 		tour_swipe(38700, 60500, 38700, 60500);
+	} else if (end == 6) {          /* (the lock button: its sound; then on again) */
+		for (unsigned i = 0; i < 4; i++) {
+			touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_POWER, 0, 0, false);
+			delay_for_interval(80, NSEC_PER_MSEC);
+			touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_POWER, 0, 0, false);
+			delay_for_interval(4000, NSEC_PER_MSEC);
+		}
 	} else if (end == 4) {
 		tour_swipe(20000, 100, 20000, 45000);
 	}
