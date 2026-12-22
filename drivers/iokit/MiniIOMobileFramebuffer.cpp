@@ -42,6 +42,15 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 
 #include "MiniIOSurface.h"
 
+/* (the kernel's own log does not reach the RAM log once the system runs without applog=1: this driver's lines by log.h's) */
+extern "C" {
+#include "../../bsd/dev/board/log.h"
+}
+#define fb_say(...)     ((void) hakios_say(__VA_ARGS__))
+#undef IOLog
+#define IOLog           fb_say
+
+
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 /* hakios: once user space owns the console the kernel's IOLog reaches no log we can read: say it in the loader's */
 #define IOLog(...) hakios_tl(__VA_ARGS__)

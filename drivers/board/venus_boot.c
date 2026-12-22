@@ -212,21 +212,20 @@ hakios_venus_boot(void)
 		return;
 	}
 	say("venus: %u segments, %#llx bytes from %#llx\n", count, highest - lowest, lowest);
-	/* the ways, until one is taken: Linux's (the exact size), with TrustZone's hashing clock at 80 MHz as Samsung's PIL sets it,
+	/* the ways, until one is taken: Linux's (the exact size), with TrustZone's hashing clock at 100 MHz as Samsung's PIL sets it,
 	 * then other places and kinds of memory */
 	static const struct { const char *what; uint32_t place, size; bool clock; } ways[] = {
-		{ "the exact size", 0x8f800000u, 0, false },
-		{ "crypto at 80 MHz", 0x8f800000u, 0, true },
-		{ "crypto at 80 MHz, 5 MB", 0x8f800000u, VENUS_REGION, true },
-		{ "another place", 0x8ea00000u, 0, true },
-		{ "memory of the kernel's", 0, 0, true },
+		/* where Samsung's kernel puts it (TWRP, 22.12: "venus: loading from 0x8e100000 to 0x8e600000", the end of the carve-out
+		 * before the RAM at 0x8e600000): TrustZone has no protection to give elsewhere (-2, five places) */
+		{ "the carve-out", 0x8e100000u, VENUS_REGION, false },
+		{ "the carve-out, crypto at 100 MHz", 0x8e100000u, VENUS_REGION, true },
 	};
 
 	for (unsigned w = 0; w < sizeof(ways) / sizeof(ways[0]); w++) {
 		say("venus: way %u: %s\n", w, ways[w].what);
 		if (ways[w].clock) {
 			/* CRYPTO_CMD_RCGR: gpll0 (source 1) / 10; clock-gcc-8976.c ftbl_crypto_clk_src */
-			wr(gcc + 0x16008, 1u << 8 | 19u);
+			wr(gcc + 0x16008, 1u << 8 | 15u);
 			wr(gcc + 0x16004, rd(gcc + 0x16004) | 1u);
 			delay_for_interval(100, NSEC_PER_USEC);
 		}
