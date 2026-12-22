@@ -273,7 +273,7 @@ touch_library(vfs_context_t ctx)
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
-		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard", sizeof(exec_inject_conf));
+		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard; " VAR "/hakios/libhakios-video15.dylib mediaserverd", sizeof(exec_inject_conf));
 	}
 	kfree_data(whole, TOUCH15_SIZE);
 	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);
@@ -288,17 +288,21 @@ extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint6
 static void
 graphics_library(vfs_context_t ctx)
 {
-	static const char *const names[] = { "libOSMesa.8.dylib", "libhakios-gl.dylib" };
+	static const struct { const char *dir, *name; } files[] = {
+		{ "lib", "libOSMesa.8.dylib" }, { "lib", "libhakios-gl.dylib" },
+		{ "lib", "libhakios-video15.dylib" },           /* mediaserverd: the video core for VideoToolbox (userland/video15) */
+		{ "fw", "venus-test.vec" },                     /* ... and the film of its test */
+	};
 
-	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
 		char path[96];
 		uint64_t size = 0;
-		const uint8_t *data = hakios_image_file("lib", names[i], &size, NULL);
+		const uint8_t *data = hakios_image_file(files[i].dir, files[i].name, &size, NULL);
 
 		if (data == NULL || size == 0 || size > 64u << 20) {
-			return;
+			continue;
 		}
-		snprintf(path, sizeof(path), VAR "/hakios/%s", names[i]);
+		snprintf(path, sizeof(path), VAR "/hakios/%s", files[i].name);
 		printf("var_ram: %s: %llu KB, error %d\n", path, size >> 10,
 		    put(path, VREG, 0755, 0, 0, (const char *)data, (uint32_t)size, ctx));
 	}

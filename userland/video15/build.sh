@@ -1,0 +1,6 @@
+#!/bin/bash
+# libhakios-video15.dylib for iPadOS 15's mediaserverd -> the small image's lib/
+set -e
+cd "$(dirname "$0")"; export PATH=/root/ios/bin:$PATH
+ioscc -O2 -Wall -dynamiclib -install_name /private/var/hakios/libhakios-video15.dylib -framework CoreFoundation -framework CoreMedia \
+	-framework CoreVideo -framework VideoToolbox -o /root/ios/gl/out/libhakios-video15.dylib video15.c
