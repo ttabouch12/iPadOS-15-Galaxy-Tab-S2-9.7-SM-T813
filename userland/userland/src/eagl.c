@@ -3598,11 +3598,39 @@ my_glFinish(void *context)
 	EAGL_LEAVE(e, 0x2d0);
 }
 
+/* boot-arg glcensus=1: who asks for the flushes, unslid addresses for q.py: the two callers above GLContext::flush() */
+static void
+flush_callers(uintptr_t a, uintptr_t b, uintptr_t c, unsigned draws)
+{
+	static struct { uintptr_t a, b, c; unsigned count, draws; } seen[24];
+	static unsigned all;
+	const uintptr_t slide = (uintptr_t)dlsym(RTLD_DEFAULT, "glBindTexture") - KNOWN_15;
+
+	for (unsigned i = 0; i < 24; i++) {
+		if (seen[i].count == 0 || (seen[i].a == a && seen[i].b == b && seen[i].c == c)) {
+			seen[i].a = a; seen[i].b = b; seen[i].c = c;
+			seen[i].count++;
+			seen[i].draws += draws;
+			break;
+		}
+	}
+	if (++all % 4000 == 0) {
+		for (unsigned i = 0; i < 24 && seen[i].count != 0; i++) {
+			say("hakios-gl: flushes: %u of %u, %u draws before them, from %lx %lx %lx\n", seen[i].count, all, seen[i].draws, seen[i].a - slide,
+			    seen[i].b - slide, seen[i].c - slide);
+		}
+	}
+}
+
 static void
 my_glFlush(void *context)
 {
 	struct eagl *e = context;
 	uint64_t began;
+
+	if (census_on) {
+		flush_callers((uintptr_t)__builtin_return_address(1), (uintptr_t)__builtin_return_address(2), (uintptr_t)__builtin_return_address(3), e->draws);
+	}
 
 	EAGL_ENTER(e, 0x2d8);
 	if (eagl_tracing) {

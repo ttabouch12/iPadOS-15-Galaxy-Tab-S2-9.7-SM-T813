@@ -652,6 +652,9 @@ public:
 	 * and whether it is set for a scaled surface now (of what size and stride) */
 	MiniIOSurface * fFrontSurface;
 	MiniIOSurface * fPendingSurface;
+	volatile uint32_t fPendingSwap, fFrontSwap;     /* the numbers of the swaps flushed last and on the panel (swapWait()) */
+	uint32_t        fShowSwap;
+	IOReturn swapWait(uint32_t swap, uint32_t flags);
 	uint32_t        fPipeSaved[13];
 	bool            fPipeScaled, fScanoutOK;
 	uint32_t        fScaledW, fScaledH, fScaledStride;
@@ -1448,6 +1451,7 @@ IOMobileFramebuffer::pollFlipSettle(void)
 			}
 			fFront = fPending;
 			fFrontSurface = fPendingSurface;
+			fFrontSwap = fPendingSwap;
 			fPending = FLIP_NONE;
 			fPendingSurface = NULL;
 		}
@@ -1458,6 +1462,35 @@ IOMobileFramebuffer::pollFlipSettle(void)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * IOMobileFramebufferSwapWait(): FLAGS bit 0: until the swap is on the panel, otherwise until it has left it; bit 31: only
+ * asked, not waited for (kIOReturnBusy: not yet). CoreAnimation asks so of each of its three frames before it draws into one
+ * (CA::WindowServer::IOMFBDisplay::can_update_()): told "done" of all of them at once, it never took the third, drew into the
+ * frame that was still being read, and that submission waited in the GPU's driver for the next refresh -- 44 frames a second.
+ */
+IOReturn
+IOMobileFramebuffer::swapWait(uint32_t swap, uint32_t flags)
+{
+	if (!gT813 || gTurn || swap == 0 || fFlipCount == 0 || fFlipQuiescing) {
+		return kIOReturnSuccess;
+	}
+	for (uint32_t waited = 0; ; waited++) {
+		(void) pollFlipSettle();
+		const int32_t ahead = (int32_t) (fFrontSwap - swap);
+
+		if ((flags & 1) != 0 ? ahead >= 0 : ahead > 0) {
+			return kIOReturnSuccess;
+		}
+		if ((flags & 0x80000000u) != 0) {
+			return kIOReturnBusy;
+		}
+		if (waited >= 200) {            /* (a tenth of a second: a swap that never came) */
+			return kIOReturnSuccess;
+		}
+		delay_for_interval(500, NSEC_PER_USEC);
+	}
 }
 
 void
@@ -1495,6 +1528,7 @@ IOMobileFramebuffer::flipSettle(void)
 			}
 			fFront = fPending;
 			fFrontSurface = fPendingSurface;
+			fFrontSwap = fPendingSwap;
 			fPending = FLIP_NONE;
 			fPendingSurface = NULL;
 		}
@@ -1586,6 +1620,7 @@ IOMobileFramebuffer::flipShow(unsigned buffer)
 	}
 	fPending = buffer;
 	fPendingSurface = NULL;
+	fPendingSwap = fShowSwap;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockUnlock(fFlipLock);
 	}
@@ -1611,6 +1646,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 	}
 	fPending = FLIP_NONE;
 	fPendingSurface = held;
+	fPendingSwap = fShowSwap;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockUnlock(fFlipLock);
 	}
@@ -3026,6 +3062,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fBackBuffer = NULL;
 		fComposing = false;
 	}
+	fShowSwap = swapWord(swap, SWAP_ID);
 	if (scanned != NULL) {
 		flipShowSurface(scanned, scannedAt);
 	} else if (flipTo != FLIP_NONE) {
@@ -3511,7 +3548,19 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			hakios_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,
 			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()));
 		}
-		return kIOReturnSuccess;
+		{
+			static uint32_t said;
+			const uint32_t flags = args->scalarInputCount > 1 ? (uint32_t) in[1] : 0;
+			const IOReturn r = fOwner->swapWait(args->scalarInputCount > 0 ? (uint32_t) in[0] : 0, flags);
+
+			if (said < 12) {
+				said++;
+				IOLog("MiniIOMobileFramebuffer: swap wait: %u numbers: %llu %#llx %#llx: %#x\n", args->scalarInputCount,
+				    args->scalarInputCount > 0 ? in[0] : 0, args->scalarInputCount > 1 ? in[1] : 0,
+				    args->scalarInputCount > 2 ? in[2] : 0, r);
+			}
+			return r;
+		}
 	case kFBMethodSwapSignal:
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
