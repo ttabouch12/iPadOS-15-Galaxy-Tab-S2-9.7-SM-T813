@@ -138,7 +138,15 @@ static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
  * top). The frames are drawn upright into the back buffer, and turned on their way to the panel: the picture's row y is
  * the panel's column y, its column x the panel's row height - 1 - x.
  */
-static TUNABLE(uint32_t, gTurn, "fb_turn", 0);
+static TUNABLE(uint32_t, gTurnAsked, "fb_turn", 0);
+/*
+ * Boot-arg fb_native=N (1: 90 degrees, 2: 270): a panel that lies on its side is told to iOS as it is, 2048 x 1536 with
+ * /chosen's display-rotation, and CoreAnimation draws every frame turned already (CA::WindowServer::AppleDisplay's native
+ * orientation, from MobileGestalt's main-screen-orientation): nobody turns a frame after it is drawn, and the window
+ * server's surfaces are the panel's own buffers (scanoutOf()).
+ */
+static TUNABLE(uint32_t, gNative, "fb_native", 0);
+#define gTurn           (gNative == 0 && gTurnAsked != 0)
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
 
@@ -984,6 +992,17 @@ IOMobileFramebuffer::start(IOService * provider)
 		}
 		OSSafeReleaseNULL(chosen);
 	}
+	if (gNative != 0) {
+		IORegistryEntry * told = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+		uint32_t degrees = gNative == 1 ? 90 : gNative == 2 ? 270 : 180;
+
+		width = fPanelWidth;
+		height = fPanelHeight;
+		if (told != NULL) {
+			told->setProperty("display-rotation", &degrees, sizeof(degrees));
+			told->release();
+		}
+	}
 	if (gFBWidth != kFBNotGiven) {
 		width = gFBWidth;
 	}
@@ -1615,7 +1634,7 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 	if (!fScanoutOK || fRecBase != NULL || fDiff || s == NULL || swapWord(swap, SWAP_SURFACE(0)) == 0) {
 		return NULL;
 	}
-	if (gT813) {
+	if (gT813 && gTurn) {
 		/*
 		 * The Tab S2: the window server's frame is portrait and the panel landscape. The GL library (eagl.c, glturn) has the
 		 * GPU draw each frame turned into a surface of the panel's shape, made in one piece, and says which frame and which
@@ -1635,7 +1654,7 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 		}
 		*address = MiniIOSurfaceScanoutAddress(t);
 		if (*address == 0 || (*address & 63) != 0 || t->info.width != fPanelHeight || t->info.height != fPanelWidth ||
-		    t->info.bytesPerRow != fRowBytes || !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
+		    t->info.bytesPerRow != fTurnRowBytes || !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
 			MiniIOSurfaceDrop(t);
 			return NULL;
 		}
@@ -1658,6 +1677,9 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 	if (!((src[2] <= 0 || src[3] <= 0) || (src[0] == 0 && src[1] == 0 && src[2] == (int32_t) s->info.width && src[3] == (int32_t) s->info.height)) ||
 	    !((dst[2] <= 0 || dst[3] <= 0) || (dst[0] == 0 && dst[1] == 0 && dst[2] == (int32_t) fWidth && dst[3] == (int32_t) fHeight))) {
 		return NULL;
+	}
+	if (gT813 && s->info.bytesPerRow != fRowBytes) {
+		return NULL;            /* (the pipe's stride is the firmware's) */
 	}
 	*address = MiniIOSurfaceScanoutAddress(s);
 	return *address != 0 && (*address & 63) == 0 ? s : NULL;
