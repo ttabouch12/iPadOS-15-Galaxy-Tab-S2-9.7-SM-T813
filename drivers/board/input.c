@@ -398,22 +398,35 @@ tour(void *after, __unused wait_result_t w)
 		tour_swipe(52000, 30000, 10000, 30000);
 		tour_swipe(10000, 30000, 52000, 30000);
 	}
-	/* boot-arg taps=X:Y:S,...: taps, S seconds after each; X and Y as in the log's picture (576 by 768) */
-	static char taps[512];
+	/* boot-arg taps=X:Y:S,...: taps, S seconds after each, or X:Y:S:X1:Y1, a swipe to there; h:0:S the home button. X and Y as
+	 * in the log's picture (576 by 768). Each is said, with the frames shown until the next */
+	static char taps[768];
 	if (PE_parse_boot_argn("taps", taps, sizeof(taps))) {
-		uint32_t n[3] = { 0 }, at = 0;
+		uint32_t n[5] = { 0 }, at = 0;
+		bool home = false;
 		for (const char *c = taps;; c++) {
 			if (*c >= '0' && *c <= '9') {
 				n[at] = n[at] * 10 + (uint32_t)(*c - '0');
-			} else if (*c == ':' && at < 2) {
+			} else if (*c == 'h') {
+				home = true;
+			} else if (*c == ':' && at < 4) {
 				at++;
 			} else {
-				const uint32_t x = n[0] * 65535 / 576, y = n[1] * 65535 / 768;
-				touch_post(HAKIOS_TOUCH_DOWN, 0, x, y, false);
-				delay_for_interval(70, NSEC_PER_MSEC);
-				touch_post(HAKIOS_TOUCH_UP, 0, x, y, false);
+				const uint32_t x = n[0] * 65535 / 576, y = n[1] * 65535 / 768, before = hakios_frames_shown;
+				say("tour: %s %u %u %u %u\n", home ? "home" : at >= 4 ? "swipe" : "tap", n[0], n[1], n[3], n[4]);
+				if (home) {
+					tour_home();
+				} else if (at >= 4) {
+					tour_swipe(x, y, n[3] * 65535 / 576, n[4] * 65535 / 768);
+				} else {
+					touch_post(HAKIOS_TOUCH_DOWN, 0, x, y, false);
+					delay_for_interval(70, NSEC_PER_MSEC);
+					touch_post(HAKIOS_TOUCH_UP, 0, x, y, false);
+				}
 				delay_for_interval(n[2] != 0 ? n[2] * 1000 : 350, NSEC_PER_MSEC);
-				n[0] = n[1] = n[2] = at = 0;
+				say("tour: %u frames since\n", hakios_frames_shown - before);
+				n[0] = n[1] = n[2] = n[3] = n[4] = at = 0;
+				home = false;
 				if (*c != ',') {
 					break;
 				}
