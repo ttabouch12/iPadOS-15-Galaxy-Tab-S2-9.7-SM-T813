@@ -2411,7 +2411,7 @@ HakiosGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, IO
 }
 
 /* gpu_log=1: how many calls of each kind the programs make, and what they cost here: "tl: G kind:calls:us ..." twice a second */
-static struct { uint32_t calls; uint64_t ticks; } gpuCalls[64];
+static struct { uint32_t calls; uint64_t ticks; } gpuCalls[128];
 static uint64_t gpuCallsSaid;
 struct gpuCallTimer {
 	uint32_t selector;
@@ -2420,7 +2420,7 @@ struct gpuCallTimer {
 	~gpuCallTimer() {
 		uint64_t now = mach_absolute_time(), ns;
 
-		if (selector < 64) {
+		if (selector < 128) {
 			OSIncrementAtomic((volatile SInt32 *) &gpuCalls[selector].calls);
 			OSAddAtomic64((SInt64) (now - began), (volatile SInt64 *) &gpuCalls[selector].ticks);
 		}
@@ -2431,7 +2431,7 @@ struct gpuCallTimer {
 
 			gpuCallsSaid = now;
 			line[0] = 0;
-			for (unsigned i = 0; i < 64 && n + 40 < sizeof(line); i++) {
+			for (unsigned i = 0; i < 128 && n + 40 < sizeof(line); i++) {
 				if (gpuCalls[i].calls != 0) {
 					absolutetime_to_nanoseconds(gpuCalls[i].ticks, &ns);
 					n += (size_t) snprintf(line + n, sizeof(line) - n, " %u:%u:%llu", i, gpuCalls[i].calls, ns / 1000);
