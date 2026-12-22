@@ -32,6 +32,9 @@
 #include <mach/mach_types.h>
 #include <mach/arm/thread_status.h>
 #include <kern/task.h>
+#include <vm/pmap.h>
+#include <vm/vm_map_xnu.h>
+#include <vm/vm_kern_xnu.h>
 #include <kern/misc_protos.h>
 #include <arm64/proc_reg.h>
 #include <machine/atomic.h>
