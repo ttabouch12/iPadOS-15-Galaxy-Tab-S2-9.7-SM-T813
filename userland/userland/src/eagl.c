@@ -3598,6 +3598,8 @@ my_glFinish(void *context)
 	EAGL_LEAVE(e, 0x2d0);
 }
 
+static int every_flush;                 /* boot-arg glflush=1 */
+
 /* boot-arg glcensus=1: who asks for the flushes, unslid addresses for q.py: the two callers above GLContext::flush() */
 static void
 flush_callers(uintptr_t a, uintptr_t b, uintptr_t c, unsigned draws)
@@ -3628,6 +3630,19 @@ my_glFlush(void *context)
 	struct eagl *e = context;
 	uint64_t began;
 
+	/*
+	 * CoreAnimation also flushes in the middle of a frame, each time it is done with a picture off the screen (its
+	 * GLContext::bind/pop of a surface returns here from 0x1840586d0): three or four submissions to the GPU more a frame, which
+	 * nobody waits for -- all of it is in this one context, and the frame's own flush sends it. Boot-arg glflush=1: all of them.
+	 */
+	if (ca_is_15 && !every_flush &&
+	    (uintptr_t)__builtin_return_address(1) - ((uintptr_t)uniform_15 - UNIFORM_15) == 0x1840586d0ul) {
+		static unsigned flush_not_needed;
+
+		clear_now(e);
+		flush_not_needed++;
+		return;
+	}
 	if (census_on) {
 		flush_callers((uintptr_t)__builtin_return_address(1), (uintptr_t)__builtin_return_address(2), (uintptr_t)__builtin_return_address(3), e->draws);
 	}
@@ -4563,6 +4578,7 @@ install(void)
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
+		every_flush = strstr(arguments, "glflush=1") != NULL;
 		trace_small = strstr(arguments, "gltrace_small=1") != NULL;
 		trace_hunt = strstr(arguments, "glhunt=1") != NULL ? 6 : 0;
 		function_numbers = strstr(arguments, "glnumbers=1") != NULL;

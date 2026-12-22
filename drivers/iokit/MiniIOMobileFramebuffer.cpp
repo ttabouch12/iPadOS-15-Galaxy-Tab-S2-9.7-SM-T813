@@ -298,6 +298,20 @@ static uint32_t gT813Turned;                    /* frames shown turned by the GP
 #define T813_CTL0               0x01a02000u
 #define T813_FLUSH0             ((1u << 3) | (1u << 17))
 #define T813_FLUSH1             ((1u << 4) | (1u << 17))
+/*
+ * Its brightness (hw.backlight, bl_backend=soft): the panel is an AMOLED, whose light is its pixels': the display processor's two
+ * layer mixers (one per half) multiply the frame by a constant (mdss_mdp_hwio.h LM_BLEND: op, foreground alpha, background alpha)
+ * over their black border on its way to the panel. No copy, no processor time, no panel command. Taken with the mixers' flush
+ * bits (6, 7), which the shim's refresher sets with every address it latches (start.S).
+ */
+#define T813_LM0                0x01a45000u
+#define T813_LM1                0x01a46000u
+#define LM_BLEND(stage)         (0x20 + 0x30 * (stage))
+static void t813Light(void);
+static IOSimpleLock * gT813MailLock;            /* (a new address and the standing one given again: one at a time) */
+static volatile uint32_t * gT813Mixer[2];
+static volatile uint32_t * gT813Control;        /* CTL0, CTL1 at + 0x200 */
+static unsigned gT813Stage[2];
 #define FLIP_BUFFERS            3
 #define FLIP_NONE               (~0u)
 #define SSPP_SRC0_ADDR          0x14
@@ -503,7 +517,7 @@ dimPixel(uint32_t pixel, uint32_t dim)
 static void
 toPanel(uint8_t * to, const uint8_t * from, size_t bytes)
 {
-	uint32_t dim = hakios_backlight_dim();
+	uint32_t dim = gFlipT813 ? 256 : hakios_backlight_dim();
 
 	if (dim >= 256) {
 		memcpy(to, from, bytes);
@@ -1048,7 +1062,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	if (gScan) {
 		scanCalibrate();
 	}
-	if (gDoubleBuffer || gTurn || hakios_backlight_soft()) {
+	if (gDoubleBuffer || gTurn || (hakios_backlight_soft() && !gFlipT813)) {
 		vm_size_t backBufferSize = (vm_size_t) fPanelHeight * fRowBytes;
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 		    kIODirectionInOut, backBufferSize, 64);
@@ -1067,7 +1081,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		fBackBuffer = NULL;
 		fBackBufferDescriptor = NULL;
 	}
-	if (fBackBuffer != NULL && hakios_backlight_soft()) {
+	if (fBackBuffer != NULL && hakios_backlight_soft() && !gFlipT813) {
 		fLightCall = thread_call_allocate(&IOMobileFramebuffer::lightCall, this);
 		gLightFramebuffer = this;
 		hakios_backlight_set_redraw(&IOMobileFramebuffer::lightChanged);
@@ -1189,6 +1203,39 @@ IOMobileFramebuffer::flipStartT813(void)
 		}
 		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): flips %s\n", gT813Mail != NULL ?
 		    "handed to the refresher, latched just before its start" : "flushed by us (no kick_pa): may tear");
+	}
+	if (hakios_backlight_soft()) {
+		gT813Mixer[0] = (volatile uint32_t *) mapPhysical(T813_LM0, 0x1000, kIOMapInhibitCache);
+		gT813Mixer[1] = (volatile uint32_t *) mapPhysical(T813_LM1, 0x1000, kIOMapInhibitCache);
+		gT813Control = fCtlRegs;
+		gT813MailLock = IOSimpleLockAlloc();
+		if (gT813MailLock != NULL && gT813Mixer[0] != NULL && gT813Mixer[1] != NULL && gT813Mail != NULL) {
+			for (unsigned half = 0; half < 2; half++) {
+				/* the pipe's place in the mixer (3 bits a pipe: RGB0 at 9, RGB1 at 12; 1: at the bottom, unblended; 2: stage 0),
+				 * in the mixer of the same number (CTL_LAYER_0, _1) */
+				volatile uint32_t * layers = &gT813Control[(0x200 * half + 4 * half) / 4];
+				const unsigned shift = 9 + 3 * half;
+				const uint32_t found = *layers;
+				uint32_t place = (found >> shift) & 7;
+
+				if (place == 1) {
+					place = 2;
+					*layers = (found & ~(7u << shift)) | (2u << shift) | (1u << 24);      /* (over the border) */
+				}
+				gT813Stage[half] = place >= 2 ? place - 2 : 0;
+				IOLog("MiniIOMobileFramebuffer: light (Tab S2): half %u: layers %#x -> %#x, mixer size %#x op %#x blend %#x %#x %#x%s\n",
+				    half, found, *layers, gT813Mixer[half][1], gT813Mixer[half][0], gT813Mixer[half][LM_BLEND(0) / 4],
+				    gT813Mixer[half][LM_BLEND(0) / 4 + 1], gT813Mixer[half][LM_BLEND(0) / 4 + 2], place < 2 ? ": NO PIPE" : "");
+				if (place < 2) {
+					gT813Mixer[0] = NULL;
+					break;
+				}
+			}
+			if (gT813Mixer[0] != NULL) {
+				hakios_backlight_set_redraw(&t813Light);
+				t813Light();
+			}
+		}
 	}
 	IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): %u buffers at %#llx %#llx %#llx, both halves' pipes at the refresher's kick\n",
 	    count, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1], (unsigned long long) (count > 2 ? fFlipPhys[2] : 0));
@@ -1402,6 +1449,30 @@ IOMobileFramebuffer::pipeUnscaled(void)
 	fPipeScaled = false;
 }
 
+/* The Tab S2's light, from the backlight driver's thread; a picture that stands still is given again, so it takes. */
+static void
+t813Light(void)
+{
+	const uint32_t dim = hakios_backlight_dim(), alpha = dim > 255 ? 255 : dim;
+
+	if (gT813Mixer[0] == NULL) {
+		return;
+	}
+	for (unsigned half = 0; half < 2; half++) {
+		volatile uint32_t * blend = &gT813Mixer[half][LM_BLEND(gT813Stage[half]) / 4];
+
+		blend[1] = alpha;
+		blend[2] = 0;
+		blend[0] = 1u << 8;             /* (the frame by its constant, what is behind by its own: 0) */
+	}
+	__builtin_arm_dsb(0xf);
+	IOSimpleLockLock(gT813MailLock);
+	if (*gT813Mail == 0 && gT813Wanted != 0) {
+		*gT813Mail = gT813Wanted;
+	}
+	IOSimpleLockUnlock(gT813MailLock);
+}
+
 /*
  * The Tab S2: is the address given last what BOTH halves' pipes fetch now? Only then is the buffer shown before it free. (The
  * flush bit alone says nothing here: the address waits in the refresher's mailbox, the bit is clear all along, and the
@@ -1584,9 +1655,17 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
     uint32_t intf)
 {
 	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
+	if (gT813MailLock != NULL) {
+		IOSimpleLockLock(gT813MailLock);
+	}
 	gT813Wanted = (uint32_t) address;
 	if (gT813 && gT813Mail != NULL) {
 		*gT813Mail = (uint32_t) address;
+	}
+	if (gT813MailLock != NULL) {
+		IOSimpleLockUnlock(gT813MailLock);
+	}
+	if (gT813 && gT813Mail != NULL) {
 		__builtin_arm_dsb(0xf);
 		return;
 	}

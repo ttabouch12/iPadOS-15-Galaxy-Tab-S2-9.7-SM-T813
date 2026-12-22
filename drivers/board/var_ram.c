@@ -276,7 +276,8 @@ touch_library(vfs_context_t ctx)
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
-		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard; " VAR "/hakios/libhakios-video15.dylib mediaserverd", sizeof(exec_inject_conf));
+		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard; " VAR "/hakios/libhakios-video15.dylib mediaserverd; "
+		    VAR "/hakios/libhakios-brightness.dylib backboardd SpringBoard Preferences", sizeof(exec_inject_conf));
 	}
 	kfree_data(whole, TOUCH15_SIZE);
 	printf("var_ram: " TOUCH15 " for backboardd: error %d\n", error);
@@ -294,6 +295,7 @@ graphics_library(vfs_context_t ctx)
 	static const struct { const char *dir, *name; } files[] = {
 		{ "lib", "libOSMesa.8.dylib" }, { "lib", "libhakios-gl.dylib" },
 		{ "lib", "libhakios-video15.dylib" },           /* mediaserverd: the video core for VideoToolbox (userland/video15) */
+		{ "lib", "libhakios-brightness.dylib" },        /* the slider, to hw.backlight (components/brightness) */
 		{ "fw", "venus-test.vec" }, { "fw", "venus-test2.vec" },    /* ... and the films of its test */
 	};
 

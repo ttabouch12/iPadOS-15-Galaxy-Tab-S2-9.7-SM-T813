@@ -4,3 +4,6 @@ set -e
 cd "$(dirname "$0")"; export PATH=/root/ios/bin:$PATH
 ioscc -O2 -Wall -dynamiclib -install_name /private/var/hakios/libhakios-video15.dylib -framework CoreFoundation -framework CoreMedia \
 	-framework CoreVideo -framework VideoToolbox -o /root/ios/gl/out/libhakios-video15.dylib video15.c
+# the brightness slider and switch, to the kernel's hw.backlight (components/brightness)
+ioscc -O2 -Wall -dynamiclib -install_name /private/var/hakios/libhakios-brightness.dylib -framework CoreFoundation -lobjc \
+	-o /root/ios/gl/out/libhakios-brightness.dylib ../../components/brightness/inject_brightness.c
