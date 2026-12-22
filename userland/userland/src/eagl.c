@@ -61,6 +61,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <dlfcn.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -127,6 +129,7 @@ typedef GLDEBUGPROC GLDEBUGPROCKHR;
 #define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE 0x8cd0
 #define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME 0x8cd1
 #define GL_COLOR_ATTACHMENT0            0x8ce0
+#define GL_FRAMEBUFFER_BINDING          0x8ca6
 #define GL_FRAMEBUFFER_COMPLETE         0x8cd5
 #define GL_FRAMEBUFFER                  0x8d40
 #define GL_SYNC_GPU_COMMANDS_COMPLETE   0x9117
@@ -324,6 +327,7 @@ static int trace_function_met;                                  /* ... CoreAnima
 static float trace_place[4];                    /* boot-arg gltrace_place=X0,Y0,X1,Y1: of those frames, only the draws that touch this */
 static int trace_placed, trace_placing;         /* ... is set; ... and this frame is one of them */
 static int trace_look;                          /* boot-arg gltrace_look=1: ... and what each of them left in the middle of itself */
+static int trace_hunt;                          /* boot-arg glhunt=1: the first draws that leave green where red should be (see hunt()) */
 static int trace_small;                         /* boot-arg gltrace_small=1: only what is drawn into pictures smaller than the screen */
 static int trace_shaders;                       /* boot-arg gltrace_shaders=1: the text of the shaders of every program that draws */
 static int trace_uniforms_on;                   /* boot-arg gltrace_uniforms=1: and what every traced draw gave its program */
@@ -1713,7 +1717,7 @@ trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices,
 		GLint viewport[4] = { 0 };
 
 		glGetIntegerv(GL_VIEWPORT, viewport);
-		if (viewport[2] > 1000) {
+		if (viewport[2] > 130) {
 			return;
 		}
 	}
@@ -1889,13 +1893,14 @@ static const char table_fragment[] =
 
 static const char vibrant_fragment[] =
     "#version 300 es\n"
-    "#extension GL_EXT_shader_framebuffer_fetch : require\n"
     "uniform lowp sampler2D texture0;\n"
+    "uniform highp sampler2D behind_all;\n"
     "uniform mediump vec4 colours[5];\n"
     "in lowp vec4 color;\n"
     "in highp vec2 texcoord;\n"
-    "layout(location = 0) inout highp vec4 result;\n"
+    "out highp vec4 result;\n"
     "void main() {\n"
+    "  result = texelFetch(behind_all, ivec2(gl_FragCoord.xy), 0);\n"
     "  mediump vec4 layer = color * texture(texture0, texcoord / vec2(textureSize(texture0, 0)));\n"
     "  mediump vec4 behind = result, s = behind;\n"
     "  s.rgb = s.rgb / max(s.a, .005);\n"
@@ -1992,8 +1997,79 @@ number_text(const float *values, size_t from, size_t count)
 }
 
 static void *ca_context;                /* CoreAnimation's GLContext */
+
+/*
+ * iOS 15 has fewer functions than 16.5, whose numbers this file uses, so the same function has another number there: 16.5's by
+ * 15's (both from the tables CoreAnimation names them by, CA::OGL::MetalContext::TextureFunction_codes; 19H422). 90: not in 16.5.
+ */
+static int ca_is_15;
+static const uint8_t from_15[] = {
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+	21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 90,
+	41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+	61, 62, 63, 64, 65, 66, 67, 68, 69, 90, 72, 73, 90, 76, 77, 78, 79, 80, 81, 82,
+	83, 84, 85, 87, 89,
+};
+_Static_assert(sizeof(from_15) == 85, "every function of iOS 15");
+
+static unsigned
+ca_number(unsigned raw)
+{
+	return !ca_is_15 ? raw : raw < sizeof(from_15) ? from_15[raw] : 90;
+}
+
+/* which function CoreAnimation is drawing with (while it draws); 90: not known */
+static unsigned
+ca_function(void)
+{
+	return ca_context != NULL ? ca_number(*(*(uint8_t **)((char *)ca_context + 0x10) + 0x10)) : 90;
+}
+
 static GLfloat function_values[90][20];
 static uint8_t function_given[90];
+
+/*
+ * iOS 15 has no inject.c in the window server: the entry of CA::OGL::GLESContext's virtual table for function_uniform() (19H422:
+ * the table 0x1e9907f40, entry 0x368, GLContext::function_uniform at 0x184059004) is taken over here, and only if it is that.
+ */
+#define VT_15           0x1e9907f40ul
+#define UNIFORM_15      0x184059004ul
+#define KNOWN_15        0x1c079a078ul           /* glBindTexture there, for the slide (touch15.c) */
+
+void hakios_gl_function_values(void *context, unsigned function, unsigned index, size_t components, size_t count, const float *values);
+static void (*uniform_15)(void *context, unsigned index, size_t components, size_t count, const float *values);
+
+static void
+my_uniform_15(void *context, unsigned index, size_t components, size_t count, const float *values)
+{
+	hakios_gl_function_values(context, ca_number(*(*(uint8_t **)((char *)context + 0x10) + 0x10)), index, components, count, values);
+	uniform_15(context, index, components, count, values);
+}
+
+static void
+hook_15(void)
+{
+	uintptr_t known = (uintptr_t)dlsym(RTLD_DEFAULT, "glBindTexture"), slide = known - KNOWN_15;
+	uintptr_t *entry = (uintptr_t *)(VT_15 + 0x10 + 0x368 + slide);
+	vm_address_t page = (vm_address_t)entry & ~(vm_address_t)(vm_page_size - 1);
+
+	if (known == 0 || (slide & 0x3fff) != 0 || slide > 0x100000000ul) {
+		return;                         /* (not this shared cache) */
+	}
+	if (*entry != UNIFORM_15 + slide) {
+		say("hakios-gl: iOS 15's function_uniform: found %#lx, expected %#lx; left alone\n", *entry - slide, UNIFORM_15);
+		return;
+	}
+	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+		say("hakios-gl: iOS 15's function_uniform: its table cannot be written\n");
+		return;
+	}
+	uniform_15 = (void (*)(void *, unsigned, size_t, size_t, const float *))*entry;
+	*entry = (uintptr_t)my_uniform_15;
+	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+	ca_is_15 = 1;
+	say("hakios-gl: iOS 15's CoreAnimation says which function it draws with\n");
+}
 
 /* From inject.c, at every GLContext::function_uniform(): the numbers a function is given, which no shader of CoreAnimation's takes. */
 void
@@ -2326,8 +2402,7 @@ vblur_level(struct eagl *e, int from)
 static bool
 reads_what_it_writes(struct eagl *e)
 {
-	return e->program == 0 && e->colour != 0 && e->colour == e->bound[0] && ca_context != NULL &&
-	       *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) == FUNCTION_VARIABLE_DOWNSAMPLE;
+	return e->program == 0 && e->colour != 0 && e->colour == e->bound[0] && ca_function() == FUNCTION_VARIABLE_DOWNSAMPLE;
 }
 
 static void
@@ -2353,6 +2428,65 @@ clear_now(struct eagl *e)
 	glClearColor(colour[0], colour[1], colour[2], colour[3]);
 }
 
+/*
+ * What is behind a draw, for a program that has to read it. The Adreno 510's driver has no EXT_shader_framebuffer_fetch, so the
+ * part that may be drawn into (the scissor's box, or all of it) is copied into a texture of ours first, on a unit of its own.
+ */
+#define BEHIND_UNIT     5
+#ifndef GL_TEXTURE_MIN_FILTER
+#define GL_TEXTURE_MIN_FILTER   0x2801
+#endif
+#ifndef GL_TEXTURE_MAG_FILTER
+#define GL_TEXTURE_MAG_FILTER   0x2800
+#endif
+#ifndef GL_NEAREST
+#define GL_NEAREST              0x2600
+#endif
+
+static void
+copy_behind(struct eagl *e)
+{
+	static GLuint texture;
+	static GLint width, height;
+	GLint view[4] = { 0 }, box[4] = { 0 };
+
+	glGetIntegerv(GL_VIEWPORT, view);
+	glActiveTexture(GL_TEXTURE0 + BEHIND_UNIT);
+	if (texture == 0) {
+		glGenTextures(1, &texture);
+	}
+	glBindTexture(GL_TEXTURE_2D, texture);
+	if (view[0] + view[2] > width || view[1] + view[3] > height) {
+		width = view[0] + view[2] > width ? view[0] + view[2] : width;
+		height = view[1] + view[3] > height ? view[1] + view[3] : height;
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	}
+	memcpy(box, view, sizeof(box));
+	if (glIsEnabled(GL_SCISSOR_TEST)) {
+		glGetIntegerv(GL_SCISSOR_BOX, box);
+	}
+	for (int i = 0; i < 2; i++) {
+		GLint end = box[i] + box[i + 2], most = view[i] + view[i + 2];
+
+		box[i] = box[i] < view[i] ? view[i] : box[i];
+		box[i + 2] = (end < most ? end : most) - box[i];
+	}
+	if (box[2] > 0 && box[3] > 0) {
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, box[0], box[1], box[0], box[1], box[2], box[3]);
+	}
+	glActiveTexture(GL_TEXTURE0 + e->unit);
+}
+
+static void
+behind_done(struct eagl *e)
+{
+	glActiveTexture(GL_TEXTURE0 + BEHIND_UNIT);
+	glBindTexture(GL_TEXTURE_2D, e->bound[BEHIND_UNIT]);
+	glActiveTexture(GL_TEXTURE0 + e->unit);
+}
+
 /* One of our programs, made: CoreAnimation's own vertex arrays go in at the places it has them. */
 static GLuint
 plain_program(const char *fragment, const char *what)
@@ -2376,6 +2510,11 @@ plain_program(const char *fragment, const char *what)
 	glBindAttribLocation(program, 2, "vertex_texcoord0");
 	glLinkProgram(program);
 	glGetProgramiv(program, GL_LINK_STATUS, &good);
+	if (good && glGetUniformLocation(program, "behind_all") >= 0) {
+		glUseProgram(program);
+		glUniform1i(glGetUniformLocation(program, "behind_all"), BEHIND_UNIT);
+		glUseProgram(0);
+	}
 	say("hakios-gl: a program of ours for the draws CoreAnimation makes with none (%s): %s\n", what, good ? "made" : "NOT MADE");
 	return program;
 }
@@ -2695,14 +2834,15 @@ static const char group_cover_fragment[] =
     "}\n";
 static const char group_over_fragment[] =
     "#version 300 es\n"
-    "#extension GL_EXT_shader_framebuffer_fetch : require\n"
     "uniform lowp sampler2D texture0;\n"
     "uniform highp vec4 texmat;\n"
     "uniform mediump vec4 colours[5];\n"
     "in lowp vec4 color;\n"
     "in highp vec2 texcoord;\n"
-    "layout(location = 0) inout highp vec4 result;\n"
+    "uniform highp sampler2D behind_all;\n"
+    "out highp vec4 result;\n"
     "void main() {\n"
+    "  result = texelFetch(behind_all, ivec2(gl_FragCoord.xy), 0);\n"
     "  mediump vec4 layer = color * texture(texture0, texcoord * texmat.xy + texmat.zw);\n"
     "  mediump vec4 behind = result, s = behind;\n"
     "  s.rgb = s.rgb / max(s.a, .005);\n"
@@ -2713,10 +2853,11 @@ static const char group_over_fragment[] =
     "}\n";
 static const char group_flat_fragment[] =
     "#version 300 es\n"
-    "#extension GL_EXT_shader_framebuffer_fetch : require\n"
     "uniform mediump vec4 flat_colour;\n"
-    "layout(location = 0) inout highp vec4 result;\n"
+    "uniform highp sampler2D behind_all;\n"
+    "out highp vec4 result;\n"
     "void main() {\n"
+    "  result = texelFetch(behind_all, ivec2(gl_FragCoord.xy), 0);\n"
     "  result = flat_colour * result.a;\n"
     "}\n";
 
@@ -2818,6 +2959,7 @@ group_flatten(struct eagl *e, GLuint texture, struct group_texture *g)
 		glClear(GL_COLOR_BUFFER_BIT);
 		glClearColor(colour[0], colour[1], colour[2], colour[3]);
 	} else if (group_programs(e)) {
+		copy_behind(e);
 		glDisable(GL_BLEND);
 		glUseProgram(e->group_flat);
 		glUniformMatrix4fv(e->group_flat_matrix, 1, 0, identity);
@@ -2834,6 +2976,7 @@ group_flatten(struct eagl *e, GLuint texture, struct group_texture *g)
 		for (GLuint i = 0; i < 3; i++) {
 			(enabled[i] ? glEnableVertexAttribArray : glDisableVertexAttribArray)(i);
 		}
+		behind_done(e);
 		glUseProgram(e->program);
 		(blending ? glEnable : glDisable)(GL_BLEND);
 	}
@@ -2887,7 +3030,7 @@ group_draw_begin(struct eagl *e, GLint enabled[4])
 {
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 	static uint8_t said[90];
-	unsigned function = ca_context != NULL ? *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) : 90;
+	unsigned function = ca_function();
 	struct group_texture *into = group_of(e, e->colour), *from = NULL;
 	const GLfloat *colours = NULL;
 	GLfloat matrix[16], texmat[4] = { 1, 1, 0, 0 };
@@ -2965,6 +3108,7 @@ group_draw_begin(struct eagl *e, GLint enabled[4])
 		into->state = GROUP_VIBRANT;
 		group_covered++;
 	} else {
+		copy_behind(e);
 		glUseProgram(e->group_over);
 		glUniformMatrix4fv(e->group_over_matrix, 1, 0, matrix);
 		glUniform4fv(e->group_over_texmat, 1, texmat);
@@ -3000,6 +3144,7 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
 			glDisableVertexAttribArray(i);
 		}
 	}
+	behind_done(e);
 	(e->group_blend ? glEnable : glDisable)(GL_BLEND);
 	glBlendFuncSeparate((GLenum)e->group_blend_func[0], (GLenum)e->group_blend_func[1], (GLenum)e->group_blend_func[2],
 	    (GLenum)e->group_blend_func[3]);
@@ -3011,7 +3156,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 {
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 	static uint8_t said[90];
-	unsigned function = ca_context != NULL ? *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) : 90;      /* (90: not known yet) */
+	unsigned function = ca_function();      /* (90: not known yet) */
 	GLint rows = 0;
 	GLuint program;
 
@@ -3086,6 +3231,10 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 		glUseProgram(program);
 		glUniformMatrix4fv(vibrant ? e->vibrant_matrix : e->masking_matrix, 1, 0, e->matrix != NULL ? e->matrix : identity);
 		glUniform4fv(vibrant ? e->vibrant_colours : e->masking_colours, 5, function_values[function]);
+		if (vibrant) {
+			copy_behind(e);
+			e->vblur_bound = true;          /* (plain_draw_end() puts the units back) */
+		}
 		if (vibrant && glIsEnabled(GL_BLEND)) {
 			e->blended = 1;                 /* the program has blended already */
 			glDisable(GL_BLEND);
@@ -3274,6 +3423,68 @@ my_glVertexAttribPointer(void *context, GLuint index, GLint size, GLenum type, G
 	EAGL_LEAVE(e, 0x1000);
 }
 
+/* glhunt=1: a draw into a small picture that leaves many pixels with green and no red: all about it, and nine pixels of what it read */
+static void
+hunt(struct eagl *e)
+{
+	static uint8_t pixels[300 * 300 * 4], from[4];
+	GLint view[4] = { 0 }, was = 0, source = 0, target = 0;
+	unsigned wrong = 0, all;
+	GLuint look = 0;
+	char line[400] = "";
+	size_t used = 0;
+
+	glGetIntegerv(GL_VIEWPORT, view);
+	if (view[2] <= 0 || view[3] <= 0 || view[2] > 300 || view[3] > 300) {
+		return;
+	}
+	all = (unsigned)(view[2] * view[3]);
+	glReadPixels(view[0], view[1], view[2], view[3], GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	for (unsigned i = 0; i < all; i++) {
+		wrong += pixels[4 * i] <= 4 && pixels[4 * i + 1] >= 70 && pixels[4 * i + 2] <= 60;
+	}
+	if (glGetError() != 0 || wrong * 12 < all) {
+		return;
+	}
+	trace_hunt--;
+	glGetIntegerv(GL_BLEND_SRC_RGB, &source);
+	glGetIntegerv(GL_BLEND_DST_RGB, &target);
+	say("glhunt: frame %u draw %u: program %u (function %u) into texture %u, %d x %d: %u of %u green; reads texture %u and %u; blend %d %#x %#x\n",
+	    e->frames + 1, e->draws, e->program, ca_function(), e->colour,
+	    view[2], view[3], wrong, all, e->bound[0], e->bound[1], glIsEnabled(GL_BLEND), source, target);
+	for (int i = 0; i < 9; i++) {
+		const uint8_t *p = pixels + 4 * ((view[3] * (1 + i / 3 * 2) / 6) * view[2] + view[2] * (1 + i % 3 * 2) / 6);
+
+		used += (size_t)snprintf(line + used, sizeof(line) - used, " %u,%u,%u,%u", p[0], p[1], p[2], p[3]);
+	}
+	say("glhunt:   it left%s\n", line);
+	if (e->bound[0] != 0 && e->bound[0] != e->colour) {
+		GLint width = 0, height = 0;
+
+		glActiveTexture(GL_TEXTURE0);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
+		glGenFramebuffers(1, &look);
+		glBindFramebuffer(GL_FRAMEBUFFER, look);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, e->bound[0], 0);
+		used = 0;
+		for (int i = 0; i < 16; i++) {
+			glReadPixels(width * (1 + i % 4 * 2) / 8, height * (1 + i / 4 * 2) / 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, from);
+			used += (size_t)snprintf(line + used, sizeof(line) - used, " %u,%u,%u,%u", from[0], from[1], from[2], from[3]);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
+		glDeleteFramebuffers(1, &look);
+		say("glhunt:   it read (%d x %d)%s\n", width, height, line);
+	}
+	if (e->program != 0) {
+		trace_program(e);
+		trace_uniforms(e);
+	}
+	say("glhunt: ----\n");
+}
+
 static void
 my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 {
@@ -3307,6 +3518,9 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 	}
 	if (trace_listed) {
 		trace_placed_look(e);
+	}
+	if (trace_hunt > 0) {
+		hunt(e);
 	}
 	EAGL_LEAVE(e, 0x210);
 	if (eagl_tracing) {
@@ -3347,6 +3561,9 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 	}
 	if (trace_listed) {
 		trace_placed_look(e);
+	}
+	if (trace_hunt > 0) {
+		hunt(e);
 	}
 	EAGL_LEAVE(e, 0x220);
 	if (eagl_tracing) {
@@ -4278,6 +4495,7 @@ install(void)
 	size_t size = sizeof(arguments) - 1;
 	const char *argument;
 
+	hook_15();
 	/* the kernel's boot-args are where a run is told things */
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 		if ((argument = strstr(arguments, "gltrace=")) != NULL) {
@@ -4306,6 +4524,7 @@ install(void)
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
 		trace_small = strstr(arguments, "gltrace_small=1") != NULL;
+		trace_hunt = strstr(arguments, "glhunt=1") != NULL ? 6 : 0;
 		function_numbers = strstr(arguments, "glnumbers=1") != NULL;
 		trace_uniforms_on = strstr(arguments, "gltrace_uniforms=1") != NULL;
 		if ((argument = strstr(arguments, "gltrace_corners=")) != NULL) {
