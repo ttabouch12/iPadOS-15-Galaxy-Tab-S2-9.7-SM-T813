@@ -123,6 +123,37 @@ tz_log(void)
 	}
 }
 
+/*
+ * TrustZone maps the video core's firmware in page tables of its own, in memory the kernel gives it once (Linux:
+ * qcom_iommu.c qcom_iommu_sec_ptbl_init(), qcom_scm.c, service 0xc). Without it "authenticate and start" ends in -2, no memory.
+ */
+#define PAGE_TABLES             0x8f000000u     /* in the hole: TrustZone's from here on */
+#define SCM_MP_RESTORE_SEC_CFG  SCM_CALL(0xc, 2)
+#define SCM_MP_PTBL_SIZE        SCM_CALL(0xc, 3)
+#define SCM_MP_PTBL_INIT        SCM_CALL(0xc, 4)
+
+static void
+page_tables(void)
+{
+	uint64_t bytes = 0, answer = 0;
+	int r = hakios_scm_call(SCM_SIP | SCM_MP_PTBL_SIZE, 1, 0, 0, 0, &bytes);
+	vm_offset_t at;
+
+	say("venus: TrustZone's page tables want %#llx bytes (%d)\n", bytes, r);
+	if (r != 0 || bytes == 0 || bytes > 0x400000 || (at = ml_io_map(PAGE_TABLES, 0x400000)) == 0) {
+		return;
+	}
+	FlushPoC_DcacheRegion(at, 0x400000);
+	for (uint32_t i = 0; i < bytes; i += 4) {
+		wr(at + i, 0);
+	}
+	__builtin_arm_dsb(0xf);
+	r = hakios_scm_call(SCM_SIP | SCM_MP_PTBL_INIT, 3 | 2 << 4, PAGE_TABLES, bytes, 0, &answer);
+	say("venus: TrustZone's page tables at %#x: %d, answer %#llx\n", PAGE_TABLES, r, answer);
+	r = hakios_scm_call(SCM_SIP | SCM_MP_RESTORE_SEC_CFG, 2, 17, 0, 0, &answer);
+	say("venus: the SMMU's secure configuration (17): %d, answer %#llx\n", r, answer);
+}
+
 /* one try: the header, the place (0: memory of the kernel's), the image, and the start */
 static bool
 venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest, uint32_t place, uint32_t bytes)
@@ -290,6 +321,7 @@ hakios_venus_boot(void)
 		{ "the carve-out, crypto at 100 MHz", 0x8e100000u, VENUS_REGION, true },
 	};
 
+	page_tables();
 	for (unsigned w = 0; w < sizeof(ways) / sizeof(ways[0]); w++) {
 		say("venus: way %u: %s\n", w, ways[w].what);
 		if (ways[w].clock) {
