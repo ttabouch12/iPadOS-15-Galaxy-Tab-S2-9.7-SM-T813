@@ -137,6 +137,7 @@ struct apfs_rwmount {
 	}                    rm_hold[HOLD_SITES];
 	const char          *rm_hold_site;
 	uint64_t             rm_hold_t0;
+	uint64_t             rm_said_at;
 	struct apfs_rwmount *rm_next;
 };
 
@@ -534,9 +535,28 @@ rw_committer(void *arg, __unused wait_result_t wr)
 {
 	struct apfs_rwmount *rm = arg;
 
+	uint64_t said = 0;
+
 	lck_mtx_lock(&rm->rm_wake);
 	while (!rm->rm_stopping) {
 		struct timespec ts = { APFS_RW_IDLE_SECS, 0 };
+
+		if (rm->rm_ops != said && rw_us(rm->rm_said_at) > 10 * USEC_PER_SEC) {
+			extern void hakios_tl(const char *format, ...);
+			int worst = 0;
+
+			said = rm->rm_ops;
+			rm->rm_said_at = mach_absolute_time();
+			for (int i = 1; i < HOLD_SITES && rm->rm_hold[i].name != NULL; i++) {
+				worst = rm->rm_hold[i].us > rm->rm_hold[worst].us ? i : worst;
+			}
+			hakios_tl("apfs-rw: %llu changes, %llu commits in %llu ms, %llu fsyncs; device: %llu reads in %llu ms, %llu writes in %llu ms; "
+			    "%llu waits for the lock, %llu ms; made %llu in %llu ms, removed %llu in %llu ms; held longest by %s: %llu times, %llu ms\n",
+			    rm->rm_ops, rm->rm_commits, rm->rm_commit_us / 1000, rm->rm_fsyncs, rm->rm_n_dread, rm->rm_t_dread / 1000, rm->rm_n_dwrite,
+			    rm->rm_t_dwrite / 1000, rm->rm_n_lock, rm->rm_t_lock / 1000, rm->rm_n_make, rm->rm_t_make / 1000, rm->rm_n_remove,
+			    rm->rm_t_remove / 1000, rm->rm_hold[worst].name != NULL ? rm->rm_hold[worst].name : "none", rm->rm_hold[worst].n,
+			    rm->rm_hold[worst].us / 1000);
+		}
 
 		if (rm->rm_dirty && !rm->rm_broken) {
 			uint64_t age_ns, left_ns;
