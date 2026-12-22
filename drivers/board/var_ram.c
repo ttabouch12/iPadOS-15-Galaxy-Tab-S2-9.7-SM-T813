@@ -7,6 +7,8 @@
  *
  * Everything written there is lost at the run's end. A data volume on the eMMC (fs/apfs/apfs_rw.c) is to take its place.
  */
+#include <kern/clock.h>
+#include <kern/thread.h>
 #include <kern/kalloc.h>
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
@@ -395,6 +397,97 @@ audio_plugin(vfs_context_t ctx)
 	printf("var_ram: the audio server's plug-in: error %d\n", error);
 }
 
+/*
+ * Boot-arg sd_files=1: the microSD card (an APFS volume over all of it, made empty by shim/mksd.sh) as the folder "SD Card" of
+ * "On My iPad" in Files. That is a directory of the group container of Files' own provider, whose name is another on every
+ * installation: found by what the container's metadata says of it, once containermanagerd has made it.
+ */
+#define APP_GROUPS                  VAR "/mobile/Containers/Shared/AppGroup"
+#define FILES_GROUP             "group.com.apple.FileProvider.LocalStorage"
+
+static bool
+holds(const struct entry *e, const char *what)
+{
+	const size_t length = strlen(what);
+
+	for (size_t at = 0; e->data != NULL && at + length <= e->size; at++) {
+		if (memcmp(e->data + at, what, length) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void
+sd_folder(__unused void *parameter, __unused wait_result_t w)
+{
+	vfs_context_t ctx = vfs_context_kernel();
+	char *path = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
+	bool found = false;
+
+	for (unsigned tries = 0; tries < 120 && !found; tries++) {
+		struct entry *next;
+
+		delay_for_interval(tries == 0 ? 6 : 5, NSEC_PER_SEC);
+		first = last = NULL;
+		vnode_t there = NULLVP;
+
+		if (vnode_lookup(APP_GROUPS, 0, &there, ctx) != 0) {
+			continue;
+		}
+		vnode_put(there);
+		take_directory(APP_GROUPS, ctx);
+		for (struct entry *e = first, *end = last; e != NULL && !found; e = e->next) {
+			struct entry *before = last;
+
+			take(e->path, ".com.apple.mobile_container_manager.metadata.plist", ctx);
+			if (last != before && holds(last, FILES_GROUP)) {
+				strlcpy(path, e->path, MAXPATHLEN);
+				found = true;
+			}
+			if (e == end) {
+				break;
+			}
+		}
+		for (struct entry *e = first; e != NULL; e = next) {
+			next = e->next;
+			if (e->data != NULL) {
+				kfree_data(e->data, e->data_room);
+			}
+			kfree_type(struct entry, e);
+		}
+		first = last = NULL;
+		failures = 0;
+	}
+	if (found) {
+		int error;
+		vnode_t vp = NULLVP;
+
+		strlcat(path, "/File Provider Storage", MAXPATHLEN);
+		(void)put(path, VDIR, 0755, 501, 501, NULL, 0, ctx);
+		strlcat(path, "/SD Card", MAXPATHLEN);
+		error = put(path, VDIR, 0755, 501, 501, NULL, 0, ctx);
+		if (error == 0 || error == EEXIST) {
+			error = kernel_mount("apfs", NULLVP, NULLVP, path, __DECONST(char *, "/dev/sd0,rw"), 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+		}
+		if (error == 0 && vnode_lookup(path, 0, &vp, ctx) == 0) {
+			struct vnode_attr va;
+
+			VATTR_INIT(&va);
+			VATTR_SET(&va, va_uid, 501);
+			VATTR_SET(&va, va_gid, 501);
+			VATTR_SET(&va, va_mode, 0755);
+			error = vnode_setattr(vp, &va, ctx);
+			vnode_put(vp);
+		}
+		printf("sd: the card in Files (%s): error %d\n", path, error);
+	} else {
+		printf("sd: Files has no container: the card is not shown\n");
+	}
+	kfree_data(path, MAXPATHLEN);
+	thread_terminate(current_thread());
+}
+
 void hakios_var_ram_init(void);
 
 void
@@ -434,6 +527,13 @@ hakios_var_ram_init(void)
 		touch_library(ctx);
 		graphics_library(ctx);
 		audio_plugin(ctx);
+	}
+	uint32_t card = 0;
+	thread_t thread;
+
+	if (error == 0 && PE_parse_boot_argn("sd_files", &card, sizeof(card)) && card != 0 &&
+	    kernel_thread_start(sd_folder, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
 	}
 	printf("var_ram: " VAR " in memory: %u names of the template, %u failures\n", counted, failures);
 }

@@ -1180,7 +1180,18 @@ apfs_w_queues_full(struct apfs_w *w)
 		 * block it moves; the main queue the old blocks of what is written anew (a margin). The main queue's tree
 		 * is kept to half its limit.
 		 */
-		extra = q == APFS_SFQ_IP ? w->chunk_count + w->cib_count + 8 : 512;
+		if (q == APFS_SFQ_IP) {
+			/* (only what this transaction has touched moves, and what the main queue gives back at the commit: all of
+			 * them on a volume of over 12 GB would ask for a commit after every change) */
+			uint64_t moved = w->fq[APFS_SFQ_MAIN].count + 8;
+
+			for (uint64_t i = 0; i < w->chunk_count && moved < w->chunk_count; i++) {
+				moved += w->chunk_bm[i] != NULL && w->chunk_bm[i]->dirty;
+			}
+			extra = (moved < w->chunk_count ? moved : w->chunk_count) + w->cib_count + 8;
+		} else {
+			extra = 512;
+		}
 		need = (w->fq[q].count + extra + per - 1) / per;
 		if (need > (q == APFS_SFQ_IP ? limit : (limit + 1) / 2)) {
 			return true;
