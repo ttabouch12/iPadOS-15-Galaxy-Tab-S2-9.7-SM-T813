@@ -664,6 +664,12 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 			if (msg[3] == 1 || msg[3] == 2) {
 				break;
 			}
+			if (msg[3] == 0x1000003 && msg[4] == 0x1000001) {
+				/* a new sequence, and the buffers do for it: it stands still until told to go on */
+				const uint32_t p[] = { 12, 0x21100d, SID };
+
+				hfi_send(p);
+			}
 		} else {
 			say("venus: message %#x: %#x %#x\n", msg[1], msg[2], msg[3]);
 		}
