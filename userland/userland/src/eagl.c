@@ -362,6 +362,7 @@ static int blit_targets = 1;            /* (0 for a while on the Tab S2, for spe
  * here in any case; glwait=0: nowhere, to see what the waiting costs (and frames half drawn).
  */
 static int wait_for_frames = 1;
+static int finish_objects = 0;          /* boot-arg glfinish=1: glFinishObjectAPPLE waits for the GPU, as its name says */
 static int sync_frames = 1;             /* boot-arg glsync=0 (a test): a frame's end does not push what Mesa holds back (frame_end()) */
 /*
  * EXT_shader_framebuffer_fetch -- a fragment shader reads the pixel it is about to write -- is
@@ -3780,9 +3781,23 @@ my_glFinishObjectAPPLE(void *context, GLenum object, GLint name)
 {
 	struct eagl *e = context;
 
-	(void)object;
-	(void)name;
+	static unsigned told;
+
 	EAGL_ENTER(e, 0xeb8);
+	if (told < 12) {
+		struct image *image = object == 0x1702 /* GL_TEXTURE */ ? image_of(e, (GLuint)name) : NULL;
+
+		told++;
+		say("glFinishObjectAPPLE(%#x, %d) from %p%s\n", object, name, __builtin_return_address(0),
+		    image != NULL ? image->target ? ", a surface drawn into" : ", a surface read" : "");
+	}
+	if (!wait_for_frames && !finish_objects) {
+		/* (the display's driver, and whoever locks the surface, wait for the GPU themselves) */
+		glFlush();
+		frame_end(e, false);
+		EAGL_LEAVE(e, 0xeb8);
+		return;
+	}
 	clear_now(e);
 	glFinish();
 	frame_end(e, true);
@@ -4798,6 +4813,7 @@ install(void)
 		}
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
+		finish_objects = strstr(arguments, "glfinish=1") != NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {
 			wait_for_frames = 0;
 		}

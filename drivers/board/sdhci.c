@@ -111,8 +111,15 @@ sd_strategy(buf_t bp)
 
 	error = 0;
 	{
-		uint8_t *dst = (uint8_t *)buf_dataptr(bp);
+		caddr_t mapped = NULL;                  /* (a buffer made of pages has no address of its own: the data volume's) */
+		uint8_t *dst;
 		size_t done = 0;
+
+		error = buf_map(bp, &mapped);
+		dst = (uint8_t *)mapped;
+		if (error == 0 && dst == NULL) {
+			error = EFAULT;
+		}
 
 		while (done < len && error == 0) {
 			size_t chunk = len - done;
@@ -128,6 +135,9 @@ sd_strategy(buf_t bp)
 			}
 			lck_mtx_unlock(&sd_lock);
 			done += chunk;
+		}
+		if (mapped != NULL) {
+			(void)buf_unmap(bp);
 		}
 		buf_setresid(bp, (uint32_t)(buf_count(bp) - (error ? 0 : done)));
 	}
