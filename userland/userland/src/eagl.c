@@ -324,6 +324,7 @@ static int trace_function_met;                                  /* ... CoreAnima
 static float trace_place[4];                    /* boot-arg gltrace_place=X0,Y0,X1,Y1: of those frames, only the draws that touch this */
 static int trace_placed, trace_placing;         /* ... is set; ... and this frame is one of them */
 static int trace_look;                          /* boot-arg gltrace_look=1: ... and what each of them left in the middle of itself */
+static int trace_small;                         /* boot-arg gltrace_small=1: only what is drawn into pictures smaller than the screen */
 static int trace_shaders;                       /* boot-arg gltrace_shaders=1: the text of the shaders of every program that draws */
 static int trace_uniforms_on;                   /* boot-arg gltrace_uniforms=1: and what every traced draw gave its program */
 static GLsizei trace_corners = 12;              /* boot-arg gltrace_corners=N: how many corners of a traced draw to write down */
@@ -1707,6 +1708,14 @@ trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices,
 	}
 	if (trace_uniforms_on) {
 		trace_uniforms(e);              /* (gltrace_uniforms=1: and what it was given) */
+	}
+	if (trace_small) {
+		GLint viewport[4] = { 0 };
+
+		glGetIntegerv(GL_VIEWPORT, viewport);
+		if (viewport[2] > 1000) {
+			return;
+		}
 	}
 	trace_listed = 1;
 	trace_middle[0] = (low[0] + high[0]) / 2;
@@ -4296,6 +4305,7 @@ install(void)
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
+		trace_small = strstr(arguments, "gltrace_small=1") != NULL;
 		function_numbers = strstr(arguments, "glnumbers=1") != NULL;
 		trace_uniforms_on = strstr(arguments, "gltrace_uniforms=1") != NULL;
 		if ((argument = strstr(arguments, "gltrace_corners=")) != NULL) {

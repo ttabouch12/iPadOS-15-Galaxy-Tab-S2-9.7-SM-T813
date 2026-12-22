@@ -42,6 +42,7 @@ void hakios_venus_boot(void);
 #define GDSC_VENUS              0x4c018         /* (msm-gdsc dtsi: 0x184c018, 0x184c028) */
 #define GDSC_VENUS_CORE0        0x4c028
 #define VENUS0_VCODEC0_CBCR     0x4c01c         /* clock-gcc-8976.c */
+#define VCODEC0_RCG             0x4c000         /* vcodec0_clk_src */
 #define VENUS0_AHB_CBCR         0x4c020
 #define VENUS0_AXI_CBCR         0x4c024
 #define VENUS0_CORE0_VCODEC0_CBCR 0x4c02c
@@ -1100,6 +1101,16 @@ hakios_venus_boot(void)
 	ok = branch_on(VENUS0_VCODEC0_CBCR) && ok;
 	say("venus: core0 vcodec\n");
 	ok = branch_on(VENUS0_CORE0_VCODEC0_CBCR) && ok;
+	/* the core's clock: gpll0 (source 1, 800 MHz) over 3; as the boot loader leaves it a 720p picture takes 53 ms (22.12). The
+	 * supply (VDD_CX) is where the shim put it (rpm.c), and Android goes to 466 MHz there (clock-gcc-8976.c, ftbl_vcodec0_clk_src) */
+	say("venus: the core's clock %#x %#x (M %#x N %#x D %#x)\n", rd(gcc + VCODEC0_RCG), rd(gcc + VCODEC0_RCG + 4), rd(gcc + VCODEC0_RCG + 8),
+	    rd(gcc + VCODEC0_RCG + 0xc), rd(gcc + VCODEC0_RCG + 0x10));
+	wr(gcc + VCODEC0_RCG + 4, 1u << 8 | 5u);
+	wr(gcc + VCODEC0_RCG, rd(gcc + VCODEC0_RCG) | 1u);
+	for (unsigned i = 0; i < 500 && (rd(gcc + VCODEC0_RCG) & 1u); i++) {
+		delay_for_interval(1, NSEC_PER_USEC);
+	}
+	say("venus: ... now %#x %#x\n", rd(gcc + VCODEC0_RCG), rd(gcc + VCODEC0_RCG + 4));
 	say("venus: power and clocks %s (GDSC %#x %#x, vcodec %#x, ahb %#x, axi %#x)\n", ok ? "on" : "NOT ALL ON", rd(gcc + GDSC_VENUS),
 	    rd(gcc + GDSC_VENUS_CORE0), rd(gcc + VENUS0_VCODEC0_CBCR), rd(gcc + VENUS0_AHB_CBCR), rd(gcc + VENUS0_AXI_CBCR));
 
