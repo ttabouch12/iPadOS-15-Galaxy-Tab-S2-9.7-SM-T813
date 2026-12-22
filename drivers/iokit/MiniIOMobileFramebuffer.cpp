@@ -690,7 +690,11 @@ public:
 	IOBufferMemoryDescriptor * fRecMemory;  /* (whose bytes those are: kept for as long as the kernel runs, the loader reads them after) */
 	uint64_t        fRecSize, fRecUsed;
 	uint64_t        fFirstFrame, fRecFirst; /* when the first frame was shown, and the first recorded */
-	bool            fRecDone;
+	bool            fRecDone, fRecThread;
+	MiniIOSurface * volatile fRecJob;       /* the frame being copied (recCopies()) */
+	uint8_t *       fRecTo;
+	uint64_t        fRecFrameSize;
+	uint32_t        fRecSkipped;
 	bool            fRecWrapped;            /* (rec_ring) the memory has been full once: frames go over the oldest */
 
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
@@ -725,6 +729,8 @@ public:
 	uint32_t        fScanCleanFrames, fStatScanLate, fStatScanFrames;
 	void scanCalibrate(void);
 	void record(MiniIOSurface * s);
+	static void recCopies(void * self, wait_result_t result);
+	void recCopy(MiniIOSurface * s);
 	static void recToCard(void * self, wait_result_t result);
 	void flipStart(void);
 	unsigned flipBack(void);
@@ -1902,7 +1908,7 @@ IOMobileFramebuffer::record(MiniIOSurface * s)
 	frame_size = sizeof(*frame) + (uint64_t) header->width * header->height * 3;
 	if (since_start > (uint64_t) gRecSeconds * NSEC_PER_SEC || (fRecUsed + frame_size > fRecSize && !gRecRing)) {
 		fRecDone = true;
-		IOLog("MiniIOMobileFramebuffer: recording finished: %u frames, %llu MB\n", header->frames, fRecUsed >> 20);
+		IOLog("MiniIOMobileFramebuffer: recording finished: %u frames, %u left out, %llu MB\n", header->frames, fRecSkipped, fRecUsed >> 20);
 		if (gRecCard) {
 			thread_t thread;
 
@@ -1930,6 +1936,53 @@ IOMobileFramebuffer::record(MiniIOSurface * s)
 	    (uint64_t) ((header->width - 1) * REC_STEP + 2) * 4)) {
 		return;
 	}
+	/* copied on a thread of its own, from the panel's page while it is shown: the presenter does not wait for it */
+	if (fRecJob != NULL) {
+		fRecSkipped++;
+		return;
+	}
+	OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
+	fRecTo = to;
+	fRecFrameSize = frame_size;
+	fRecJob = s;
+	thread_wakeup(&fRecJob);
+	if (!fRecThread) {
+		thread_t thread;
+
+		fRecThread = true;
+		if (kernel_thread_start(&IOMobileFramebuffer::recCopies, this, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
+	}
+}
+
+void
+IOMobileFramebuffer::recCopies(void * self, wait_result_t result __unused)
+{
+	for (;;) {
+		IOMobileFramebuffer * me = (IOMobileFramebuffer *) self;
+
+		assert_wait(&me->fRecJob, THREAD_UNINT);
+		if (me->fRecJob != NULL) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		} else {
+			thread_block(THREAD_CONTINUE_NULL);
+			continue;
+		}
+		me->recCopy(me->fRecJob);
+		OSDecrementAtomic((volatile SInt32 *) &me->fRecJob->shownReading);
+		me->fRecJob = NULL;
+	}
+}
+
+void
+IOMobileFramebuffer::recCopy(MiniIOSurface * s)
+{
+	struct rec_header * header = (struct rec_header *) fRecBase;
+	uint8_t * to = fRecTo;
+	const uint64_t frame_size = fRecFrameSize;
+
+	MiniIOSurfaceForCPU(s);
 	for (uint32_t y = 0; y < header->height; y++) {
 		const uint32_t * from = (const uint32_t *) (s->pixels() + (size_t) (y * REC_STEP + 1) * s->info.bytesPerRow);
 
@@ -3192,7 +3245,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	IOLockUnlock(fSwapLock);
 	drawn = mach_absolute_time();
 	if (recorded == NULL && scanned != NULL && fRecBase != NULL && !fRecDone) {
-		MiniIOSurfaceForCPU(scanned);
 		recorded = scanned;
 	}
 	if (recorded != NULL) {
