@@ -40,6 +40,7 @@ void hakios_venus_boot(void);
 #define VENUS_TBU_CBCR          0x12014
 #define APCS_CLOCK_BRANCH_ENA_VOTE 0x45004      /* bits 0, 1, 2: crypto AHB, AXI, core (TrustZone's hashing) */
 #define PAS_VENUS               9
+#define VENUS_PLACE             0x8f800000u
 #define VENUS_REGION            0x500000u       /* venus_mem: 5 MB, below 0x90000000 */
 #define MAX_SEGMENTS            8
 
@@ -137,16 +138,17 @@ hakios_venus_boot(void)
 		say("venus: the segments span %#llx-%#llx: more than the 5 MB place\n", lowest, highest);
 		return;
 	}
-	/* the header for TrustZone, the place for the image: each in one piece (below 0x90000000, venus_mem's limit) */
+	/* the header for TrustZone, in one piece; the image's place: 1 MB aligned (TrustZone refused another, -16) in the hole
+	 * XNU is kept out of (memhole_start), plain RAM of Android's under venus_mem's limit, 0x90000000: once the video core
+	 * is started TrustZone may forbid it to us, so no memory of XNU's */
 	if (kmem_alloc_contig(kernel_map, &meta, round_page(size), PAGE_MASK, 0x90000000 >> PAGE_SHIFT, 0,
 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
-	    kmem_alloc_contig(kernel_map, &region, VENUS_REGION, 0xfffff, 0x90000000 >> PAGE_SHIFT, 0,
-	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-		say("venus: no memory in one piece below 0x90000000\n");
+	    (region = ml_io_map(VENUS_PLACE, VENUS_REGION)) == 0) {
+		say("venus: no memory for the header, or the place not mapped\n");
 		return;
 	}
 	meta_pa = kvtophys(meta);
-	region_pa = kvtophys(region);
+	region_pa = VENUS_PLACE;
 	say("venus: %u segments, %#llx bytes from %#llx; header at %#llx, place at %#llx\n", count, highest - lowest, lowest, meta_pa,
 	    region_pa);
 	memcpy((void *)meta, header, size);
@@ -161,6 +163,9 @@ hakios_venus_boot(void)
 		return;
 	}
 	say("venus: TrustZone takes the place\n");
+	for (uint32_t at = 0; at < VENUS_REGION; at += 4) {
+		wr(region + at, 0);
+	}
 	for (uint32_t i = 0; i < count; i++) {
 		char name[24];
 		uint64_t got = 0;
@@ -175,9 +180,13 @@ hakios_venus_boot(void)
 			say("venus: %s missing or short (%llu of %u bytes)\n", name, got, segment.file_size);
 			return;
 		}
-		memcpy((void *)(region + (segment.paddr - lowest)), data, segment.file_size);
+		for (uint32_t at = 0; at < segment.file_size; at += 4) {        /* (mapped as a device's: whole words) */
+			uint32_t word = 0;
+
+			memcpy(&word, data + at, segment.file_size - at < 4 ? segment.file_size - at : 4);
+			wr(region + (segment.paddr - lowest) + at, word);
+		}
 	}
-	FlushPoC_DcacheRegion(region, VENUS_REGION);
 	__builtin_arm_dsb(0xf);
 	if (pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer) == 0) {
 		say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE\n");

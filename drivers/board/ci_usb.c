@@ -83,6 +83,8 @@ extern int hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask);
 #define EP_DATA         1                       /* bulk 0x81 IN, 0x01 OUT */
 #define EP_NOTIFY       2                       /* interrupt 0x82 IN */
 
+extern void hakios_net_say_state(unsigned unit);        /* board/net.c */
+
 static struct {
 	vm_offset_t regs, gcc;
 	uint8_t *dma;
@@ -607,10 +609,11 @@ usb_thread(__unused void *p, __unused wait_result_t w)
 				}
 			}
 		}
-		if (mach_absolute_time() - said > 30ull * 24000000ull) {        /* (a line every 30 s) */
+		if (mach_absolute_time() - said > 15ull * 24000000ull) {        /* (a line every 30 s) */
 			said = mach_absolute_time();
 			say("usb: PORTSC %#x, address %u, %s, frames in %u out %u, bad NTBs %u, resets %u\n", ur(PORTSC), u.address,
 			    u.link ? "NCM up" : u.configured ? "configured" : "not configured", u.rx_frames, u.tx_frames, u.bad_ntb, u.resets);
+			hakios_net_say_state(UNIT);
 			say("usb: USBCMD %#x USBSTS %#x OTGSC %#x; ULPI vendor %#x%02x func %#x otg %#x misc_a %#x line state %#x\n",
 			    ur(USBCMD), ur(USBSTS), ur(0x1a4), ulpi_read(1), ulpi_read(0), ulpi_read(0x04), ulpi_read(0x0a), ulpi_read(0x96),
 			    ulpi_read(0x15));

@@ -38,6 +38,11 @@ extern void HakiosWLANStart(const char *interface, const uint8_t *address);  /* 
 
 static LCK_GRP_DECLARE(net_lck_grp, "hakios-net");
 
+/* (the kernel's printf() does not reach the RAM log once the system runs: these lines by say()) */
+#include "log.h"
+HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
+#define printf          say
+
 /* One interface: enN on its link. */
 struct net_if {
 	unsigned        unit;
@@ -472,4 +477,33 @@ hakios_net_set_ipv4(unsigned unit, uint32_t address, uint32_t mask)
 	error = sock_ioctl(so, SIOCAIFADDR, &r);
 	sock_close(so);
 	return error;
+}
+
+/* en<unit>'s flags and IPv4 addresses, and what ARP did: for a driver's own state line (board/ci_usb.c) */
+#include <netinet/if_ether.h>
+void hakios_net_say_state(unsigned unit);
+void
+hakios_net_say_state(unsigned unit)
+{
+	struct net_if *n = net_if_unit(unit);
+	ifaddr_t *list = NULL;
+
+	if (n == NULL) {
+		say("net: en%u: not attached\n", unit);
+		return;
+	}
+	say("net: en%u flags %#x, link %s; sent %llu received %llu dropped %llu out %llu in\n", unit, ifnet_flags(n->ifp), n->up ? "up" : "down",
+	    n->count.sent, n->count.received, n->count.dropped_out, n->count.dropped_in);
+	if (ifnet_get_address_list_family(n->ifp, &list, AF_INET) == 0) {
+		for (unsigned i = 0; list[i] != NULL; i++) {
+			struct sockaddr_in a = { 0 };
+
+			if (ifaddr_address(list[i], (struct sockaddr *)&a, sizeof(a)) == 0) {
+				uint32_t v = ntohl(a.sin_addr.s_addr);
+
+				say("net: en%u has %u.%u.%u.%u\n", unit, v >> 24, v >> 16 & 255, v >> 8 & 255, v & 255);
+			}
+		}
+		ifnet_free_address_list(list);
+	}
 }
