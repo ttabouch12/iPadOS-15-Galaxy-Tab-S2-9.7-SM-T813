@@ -76,6 +76,13 @@
 #include <miscfs/apfs/apfs_rw.h>
 
 #define APFS_RW_HASH            4096u           /* chains of the node table, a power of two */
+/*
+ * Boot-arg apfs_lazy=1: an fsync does not wait for the transaction, which is committed within the second as ever. For a slow
+ * eMMC without its write cache: 4785 commits in the first three minutes of iPadOS 15 (containermanagerd, one or more a file it
+ * makes) kept LaunchServices, and with it the home screen, waiting for good. What a power cut takes is that last second;
+ * the volume stays whole, as each commit is.
+ */
+static TUNABLE(uint32_t, apfs_lazy, "apfs_lazy", 0);
 #define APFS_RW_COMMIT_AGE_MS   1000            /* a transaction with changes is committed once this old */
 #define APFS_RW_IDLE_SECS       10              /* the committer's sleep with nothing to commit */
 #define APFS_RW_KEEP_BLOCKS     16384           /* metadata blocks kept in memory between transactions (64 MB) */
@@ -1804,7 +1811,11 @@ apfs_rw_fsync(struct vnop_fsync_args *ap)
 	struct apfs_rwmount *rm = NODE(vp)->n_mount;
 
 	if (vnode_isreg(vp)) {
-		(void)cluster_push(vp, IO_SYNC);
+		(void)cluster_push(vp, apfs_lazy ? 0 : IO_SYNC);
+	}
+	if (apfs_lazy) {
+		rm->rm_fsyncs++;
+		return 0;
 	}
 	/*
 	 * fsync(2): the transaction committed. Not when the vnode is on its way out -- vclean asks every vnode it
@@ -1997,9 +2008,12 @@ apfs_rw_ioctl(struct vnop_ioctl_args *ap)
 	case F_FULLFSYNC:
 	case F_BARRIERFSYNC:
 		if (vnode_isreg(ap->a_vp)) {
-			(void)cluster_push(ap->a_vp, IO_SYNC);
+			(void)cluster_push(ap->a_vp, apfs_lazy ? 0 : IO_SYNC);
 		}
 		rm->rm_fsyncs++;
+		if (apfs_lazy) {
+			return 0;
+		}
 		return rw_commit(rm, false);
 	case RAMFSIOC_GET_DOCID:
 	case RAMFSIOC_GET_GENCOUNT:

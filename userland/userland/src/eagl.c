@@ -4838,6 +4838,9 @@ install(void)
 				}
 			}
 		}
+		if (strcmp(getprogname(), "backboardd") != 0) {
+			unsetenv("HAKIOS_TC");          /* (the window server alone: SBRendererService aborts with it) */
+		}
 		driver_thread = getenv("HAKIOS_TC") != NULL && getenv("HAKIOS_TC")[0] == '1';
 	}
 
