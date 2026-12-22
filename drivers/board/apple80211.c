@@ -126,6 +126,24 @@ struct apple80211_channels_info {
 	uint8_t unknown_3[3600];
 } __attribute__((packed));
 
+/*
+ * iOS 15 has the same three with room for 128 channels instead of 400 (read out of its IO80211.framework: _Apple80211CopyValue's
+ * number 207, the scan's filling at 0x1acc5f358 of 19H422): 1560 bytes of channels, 2064 of their description, 2184 of a scan,
+ * which ends before the short name.
+ */
+struct apple80211_channels_info_15 {
+	uint8_t unknown_0[12];
+	uint16_t count;
+	uint8_t unknown_1[256];
+	uint8_t number[128], indoor[128], dfs[128], passive[128], wide_40[128], wide_80[128];
+	uint8_t unknown_2[514];
+	uint32_t flags[128];
+} __attribute__((packed));
+
+#define SCAN_LENGTH_15          2184
+_Static_assert(sizeof(struct apple80211_channels_info_15) == 2064 && offsetof(struct apple80211_channels_info_15, number) == 0x10e &&
+    offsetof(struct apple80211_channels_info_15, flags) == 0x610, "the channels' description as iOS 15 has it");
+
 /* SCAN_REQ (10): 5456 bytes */
 struct apple80211_scan_request {
 	uint32_t version, bss_type;
@@ -466,6 +484,23 @@ get(struct apple80211req *request)
 		if (count == 0 || (answer = kalloc_data(sizeof(*answer), Z_WAITOK | Z_ZERO)) == NULL) {
 			return count == 0 ? ENXIO : ENOMEM;
 		}
+		if (request->req_len == sizeof(struct apple80211_channels_info_15)) {
+			struct apple80211_channels_info_15 *old = (void *)answer;
+
+			old->count = (uint16_t)count;
+			for (unsigned i = 0; i < count; i++) {
+				struct apple80211_channel channel;
+
+				channel_fill(&channel, channels[i].frequency, channels[i].flags);
+				old->number[i] = (uint8_t)channel.channel;
+				old->dfs[i] = (channels[i].flags & HAKIOS_STA_CHANNEL_RADAR) != 0;
+				old->passive[i] = (channels[i].flags & HAKIOS_STA_CHANNEL_PASSIVE) != 0;
+				old->flags[i] = channel.flags;
+			}
+			error = give(request, old, sizeof(*old));
+			kfree_data(answer, sizeof(*answer));
+			return error;
+		}
 		answer->count = (uint16_t)count;
 		for (unsigned i = 0; i < count; i++) {
 			struct apple80211_channel channel;
@@ -626,19 +661,28 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 	struct hakios_sta_scan *what;
 	unsigned unknown = 0;
 	int error = 0;
+	const bool is_15 = request->req_len == SCAN_LENGTH_15;
 
 	/* Darwin 26's wifid sends 5528 bytes (72 more than the layout above, Darwin 16's): the fields above are read from its start */
-	if (request->req_len < sizeof(*asked)) {
+	if (request->req_len < sizeof(*asked) && !is_15) {
 		return EINVAL;
 	}
 	if (!hakios_sta_present()) {
 		return EBUSY;                   /* (the radio is still being brought up: the framework tries again) */
 	}
-	asked = kalloc_data(sizeof(*asked), Z_WAITOK);
+	asked = kalloc_data(sizeof(*asked), Z_WAITOK | Z_ZERO);
 	what = kalloc_data(sizeof(*what), Z_WAITOK | Z_ZERO);
-	if (asked == NULL || what == NULL || (error = copyin(request->req_data, asked, sizeof(*asked))) != 0) {
+	if (asked == NULL || what == NULL || (error = copyin(request->req_data, asked, is_15 ? SCAN_LENGTH_15 : sizeof(*asked))) != 0) {
 		error = asked == NULL || what == NULL ? ENOMEM : error;
 		goto out;
+	}
+	if (is_15) {
+		/* (what follows the channels, to where the longer request has it) */
+		const unsigned after = offsetof(struct apple80211_scan_request, channels) + 128 * sizeof(struct apple80211_channel);
+
+		memmove(&asked->flags, (uint8_t *)asked + after, SCAN_LENGTH_15 - after);
+		memset((uint8_t *)asked + after, 0, offsetof(struct apple80211_scan_request, flags) - after);
+		asked->channel_count = asked->channel_count > 128 ? 128 : asked->channel_count;
 	}
 	if (asked->ssid_length <= sizeof(what->ssid)) {
 		what->ssid_length = (uint8_t)asked->ssid_length;
