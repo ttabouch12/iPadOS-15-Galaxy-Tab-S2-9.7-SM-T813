@@ -255,8 +255,160 @@ venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest,
 	enable_preemption();
 	say("venus: TrustZone, authenticate and start: %d, answer %#llx, interrupted %u times\n", r, answer, resumed);
 	r = r != 0 ? r : (int)answer;
-	tz_log();
+	if (r != 0) {
+		tz_log();
+	}
 	return r == 0;
+}
+
+/*
+ * Step 2: the messages (HFI, version 1XX: Linux drivers/media/platform/qcom/venus/hfi_venus.c). Three queues in memory both see:
+ * commands to the video core, messages from it, its debug lines; each a ring of 32-bit words with a header whose read and
+ * write indices count words. The video core's non-secure SMMU context is off (nothing of ours has turned it on), so its
+ * addresses are the physical ones; the place is inside the range Samsung gives that context (0x5dc00000 up).
+ */
+#define VIDC                    0x01d00000u
+#define VIDC_CPU_CS             0xd2000
+#define VIDC_CPU_IC             0xdf000
+#define VIDC_WRAPPER            0xe0000
+#define HFI_PLACE               0x8f100000u     /* 3 MB: SHARED_QSIZE */
+#define HFI_PLACE_SIZE          0x300000u
+#define HFI_TABLE               (24 + 3 * 56)   /* the table's header, three queues' */
+#define HFI_QUEUE               (1024 * 50 * 16)
+#define HFI_SFR                 0x259000u       /* what the video core says as it dies (the queues' size, to 4 KB) */
+
+static vm_offset_t vidc, hfi;
+static uint32_t hq(unsigned q, unsigned word) { return 24 + q * 56 + word * 4; }
+enum { HQ_STATUS, HQ_START, HQ_TYPE, HQ_SIZE, HQ_PKT, HQ_DROPS, HQ_RX_WM, HQ_TX_WM, HQ_RX_REQ, HQ_TX_REQ, HQ_RX_IRQ, HQ_TX_IRQ, HQ_READ, HQ_WRITE };
+
+static void
+hfi_send(const uint32_t *packet)
+{
+	uint32_t words = packet[0] / 4, at = rd(hfi + hq(0, HQ_WRITE));
+
+	for (uint32_t i = 0; i < words; i++) {
+		wr(hfi + HFI_TABLE + at * 4, packet[i]);
+		at = (at + 1) % (HFI_QUEUE / 4);
+	}
+	__builtin_arm_dsb(0xf);
+	wr(hfi + hq(0, HQ_WRITE), at);
+	__builtin_arm_dsb(0xf);
+	wr(vidc + VIDC_CPU_IC + 0x18, 1u << 15);                /* CPU_IC_SOFTINT: the host has something */
+}
+
+/* the next packet of queue Q (1 messages, 2 debug) into P, at most MOST words: its words, 0 for none */
+static uint32_t
+hfi_receive(unsigned q, uint32_t *p, uint32_t most)
+{
+	uint32_t r = rd(hfi + hq(q, HQ_READ)), w = rd(hfi + hq(q, HQ_WRITE)), base = HFI_TABLE + q * HFI_QUEUE, words;
+
+	if (r == w || r >= HFI_QUEUE / 4) {
+		return 0;
+	}
+	words = rd(hfi + base + r * 4) / 4;
+	if (words == 0 || words > HFI_QUEUE / 4) {
+		wr(hfi + hq(q, HQ_READ), w);                    /* (nonsense: all of it dropped) */
+		return 0;
+	}
+	for (uint32_t i = 0; i < words; i++) {
+		if (i < most) {
+			p[i] = rd(hfi + base + (r + i) % (HFI_QUEUE / 4) * 4);
+		}
+	}
+	wr(hfi + hq(q, HQ_READ), (r + words) % (HFI_QUEUE / 4));
+	__builtin_arm_dsb(0xf);
+	return words < most ? words : most;
+}
+
+/* what comes in MS milliseconds, said; true when a message of type WANTED came */
+static bool
+hfi_wait(uint32_t wanted, unsigned ms)
+{
+	static uint32_t p[256];
+	uint32_t n;
+	bool came = false;
+
+	for (unsigned i = 0; i < ms && !came; i++) {
+		uint32_t status = rd(vidc + VIDC_WRAPPER + 0x0c);
+
+		if (status != 0) {
+			wr(vidc + VIDC_CPU_CS + 0x1c, 1);
+			wr(vidc + VIDC_WRAPPER + 0x14, status);
+		}
+		while ((n = hfi_receive(2, p, 255)) != 0) {
+			p[n] = 0;
+			say("venus: debug: %.200s\n", n > 4 ? (const char *)&p[4] : "(short)");
+		}
+		while ((n = hfi_receive(1, p, 255)) != 0) {
+			p[n] = 0;
+			say("venus: message %#x, %u words: %#x %#x %#x %#x %#x %#x\n", p[1], n, p[2], p[3], n > 4 ? p[4] : 0, n > 5 ? p[5] : 0,
+			    n > 6 ? p[6] : 0, n > 7 ? p[7] : 0);
+			if (p[1] == 0x20003 || p[1] == 0x20005) {       /* a property: the firmware's version, text */
+				say("venus: the firmware's version: %.120s\n", (const char *)&p[4]);
+			}
+			came = came || p[1] == wanted;
+		}
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	return came;
+}
+
+static bool
+hfi_open(void)
+{
+	static const uint32_t init[] = { 12, 0x10001, 1 };              /* HFI_CMD_SYS_INIT, HFI_VIDEO_ARCH_OX */
+	static const uint32_t version[] = { 16, 0x10006, 1, 6 };        /* HFI_CMD_SYS_GET_PROPERTY: HFI_PROPERTY_SYS_IMAGE_VERSION */
+	uint32_t status = 0;
+
+	if ((vidc = ml_io_map(VIDC, 0x100000)) == 0 || (hfi = ml_io_map(HFI_PLACE, HFI_PLACE_SIZE)) == 0) {
+		return false;
+	}
+	FlushPoC_DcacheRegion(hfi, HFI_PLACE_SIZE);
+	for (uint32_t i = 0; i < HFI_PLACE_SIZE; i += 4) {
+		wr(hfi + i, 0);
+	}
+	wr(hfi + 4, HFI_TABLE); wr(hfi + 8, 24); wr(hfi + 12, 56); wr(hfi + 16, 3); wr(hfi + 20, 3);
+	for (unsigned q = 0; q < 3; q++) {
+		wr(hfi + hq(q, HQ_STATUS), 1);
+		wr(hfi + hq(q, HQ_START), HFI_PLACE + HFI_TABLE + q * HFI_QUEUE);
+		wr(hfi + hq(q, HQ_TYPE), 0x01010000 | q);
+		wr(hfi + hq(q, HQ_SIZE), HFI_QUEUE / 4);
+		wr(hfi + hq(q, HQ_RX_WM), 1);
+		wr(hfi + hq(q, HQ_TX_WM), 1);
+		wr(hfi + hq(q, HQ_RX_REQ), q != 2);
+	}
+	wr(hfi + HFI_SFR, 4096);
+	__builtin_arm_dsb(0xf);
+
+	wr(vidc + 0xe0020, 0x05555556); wr(vidc + 0xe0024, 0x05555556); wr(vidc + 0x80124, 3);          /* qcom,reg-presets */
+	wr(vidc + VIDC_CPU_CS + 0x64, HFI_PLACE);               /* UC_REGION_ADDR, _SIZE */
+	wr(vidc + VIDC_CPU_CS + 0x68, HFI_PLACE_SIZE);
+	wr(vidc + VIDC_CPU_CS + 0x54, HFI_PLACE);               /* the table; 1: it is there */
+	wr(vidc + VIDC_CPU_CS + 0x50, 1);
+	wr(vidc + VIDC_CPU_CS + 0x5c, HFI_PLACE + HFI_SFR);
+	wr(vidc + VIDC_WRAPPER + 0x10, 0x8);
+	wr(vidc + VIDC_CPU_CS + 0x58, 1);
+	wr(vidc + VIDC_CPU_CS + 0x48, 1);                       /* VIDC_CTRL_INIT: go */
+	for (unsigned i = 0; i < 100 && status == 0; i++) {
+		status = rd(vidc + VIDC_CPU_CS + 0x4c);
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	say("venus: hardware %#x, the firmware's state %#x (1: ready), CPU %#x\n", rd(vidc + VIDC_WRAPPER), status, rd(vidc + VIDC_WRAPPER + 0x2014));
+	if ((status & 0xfe) != 0 || status == 0) {
+		say("venus: it does not come up; its last words: %#x %#x %#x %#x\n", rd(hfi + HFI_SFR), rd(hfi + HFI_SFR + 4), rd(hfi + HFI_SFR + 8),
+		    rd(hfi + HFI_SFR + 12));
+		return false;
+	}
+	hfi_send(init);
+	if (!hfi_wait(0x20001, 1000)) {
+		say("venus: no answer to SYS_INIT: command queue read %u of %u, interrupt %#x\n", rd(hfi + hq(0, HQ_READ)), rd(hfi + hq(0, HQ_WRITE)),
+		    rd(vidc + VIDC_WRAPPER + 0x0c));
+		return false;
+	}
+	say("venus: THE VIDEO CORE ANSWERS: SYS_INIT DONE\n");
+	hfi_send(version);
+	(void)hfi_wait(0, 200);
+	return true;
 }
 
 void
@@ -334,6 +486,7 @@ hakios_venus_boot(void)
 		    rd(gcc + 0x16024));
 		if (venus_try(header, size, count, lowest, ways[w].place, ways[w].size != 0 ? ways[w].size : (uint32_t)(highest - lowest))) {
 			say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE (%s)\n", ways[w].what);
+			(void)hfi_open();
 			return;
 		}
 	}
