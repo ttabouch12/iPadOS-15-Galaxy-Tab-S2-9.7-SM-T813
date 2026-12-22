@@ -392,15 +392,20 @@ tour(void *after, __unused wait_result_t w)
 	uint32_t end = 0;
 
 	/* boot-arg tour_end=1: four times to and fro, then Control Center pulled down and left open (for the picture at the run's
-	 * end); 2: Settings, from the dock, instead; 3: Control Center at once; 4: the notifications at once */
+	 * end); 2: Settings, from the dock, instead; 3: Control Center at once; 4: the notifications at once; 5: Control Center and its brightness slider */
 	PE_parse_boot_argn("tour_end", &end, sizeof(end));
 	for (unsigned i = 0; end == 0 || (end < 3 && i < 4); i++) {
 		tour_swipe(52000, 30000, 10000, 30000);
 		tour_swipe(10000, 30000, 52000, 30000);
 	}
 	say("tour: the last touch\n");
-	if (end == 1 || end == 3) {
+	if (end == 1 || end == 3 || end == 5) {
 		tour_swipe(63000, 100, 60000, 30000);
+		if (end == 5) {         /* (its brightness slider: up, then down) */
+			delay_for_interval(1500, NSEC_PER_MSEC);
+			tour_swipe(53470, 19500, 53470, 14500);
+			tour_swipe(53470, 16000, 53470, 21500);
+		}
 	} else if (end == 2) {
 		tour_swipe(38700, 60500, 38700, 60500);
 	} else if (end == 4) {

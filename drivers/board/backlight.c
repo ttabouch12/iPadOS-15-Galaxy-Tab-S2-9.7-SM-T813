@@ -67,6 +67,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/sysctl.h>
+#include <sys/proc.h>
 #include <sys/systm.h>
 
 #include "kernel.h"
@@ -683,6 +684,13 @@ sysctl_level SYSCTL_HANDLER_ARGS
 	} else if (arg1 == &ambient_mlx) {
 		ambient_mlx = value;
 		ambient_source = "virtual";
+	}
+	{
+		char name[17] = "";
+
+		proc_selfname(name, sizeof(name));
+		say("backlight: %s set to %u by %s\n", arg1 == &user_level ? "level" : arg1 == &automatic ? "automatic" : arg1 == &power ? "power" : "lux",
+		    value, name);
 	}
 	bl_poke();
 	return 0;
