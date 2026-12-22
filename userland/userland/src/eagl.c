@@ -1670,13 +1670,6 @@ trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices,
 	char textures[160] = "";
 	size_t used = 0;
 
-	if (trace_shaders) {
-		trace_program(e);               /* (gltrace_shaders=1: the text of each program as it first draws here) */
-	}
-	if (trace_uniforms_on) {
-		trace_uniforms(e);              /* (gltrace_uniforms=1: and what it was given) */
-	}
-
 	if (e->arrays[0].pointer == NULL || e->arrays[0].type != GL_FLOAT) {
 		return;
 	}
@@ -1708,6 +1701,12 @@ trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices,
 	}
 	if (low[0] > trace_place[2] || high[0] < trace_place[0] || low[1] > trace_place[3] || high[1] < trace_place[1]) {
 		return;
+	}
+	if (trace_shaders) {
+		trace_program(e);               /* (gltrace_shaders=1: the text of each program as it first draws here) */
+	}
+	if (trace_uniforms_on) {
+		trace_uniforms(e);              /* (gltrace_uniforms=1: and what it was given) */
 	}
 	trace_listed = 1;
 	trace_middle[0] = (low[0] + high[0]) / 2;

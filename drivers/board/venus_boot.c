@@ -14,6 +14,11 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
+#include <sys/conf.h>
+#include <sys/errno.h>
+#include <sys/ioccom.h>
+#include <sys/proc.h>
+#include <miscfs/devfs/devfs.h>
 #include <vm/pmap.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
@@ -27,6 +32,7 @@ HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 #include "mmio.h"
 #include "scm.h"
 #include "mdt.h"
+#include "venus_dev.h"
 
 extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);   /* board/image.c */
 extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
@@ -685,6 +691,383 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 	}
 }
 
+/*
+ * /dev/hakios-video: the video core for programs (VideoToolbox in mediaserverd: userland/video15/video15.c). One session at a
+ * time; a picture in, its picture out, in the order they are decoded (VideoToolbox puts them in the order they are shown), so
+ * a call is a frame. The pictures lie in the film's place, mapped cached, and are copied row by row to where the caller wants.
+ */
+
+#define V_OUT_MOST      32u
+extern void InvalidatePoC_DcacheRegion(vm_offset_t va, size_t length);
+
+static LCK_GRP_DECLARE(video_group, "hakios-video");
+static LCK_MTX_DECLARE(video_lock, &video_group);
+static struct {
+	bool open, running;
+	uint32_t codec, width, height, stride, rows, out_size, out_count, in_count, more_out;
+	uint32_t in[IN_BUFFERS], out[V_OUT_MOST];
+	uint32_t free;                  /* the pictures the video core does not have: a bit each */
+	uint32_t in_busy;
+	uint32_t sent, got, wrong;
+	uint64_t spent, copied;
+	vm_offset_t cached;             /* the film's place */
+} v;
+
+static void
+video_fill(uint32_t i)
+{
+	const uint32_t p[] = { 44, 0x211005, SID, 0, 0, v.out_size, 0, i, v.out[i], 0, 0 };
+
+	hfi_send(p);
+}
+
+static void
+video_stop(void)
+{
+	static const struct { uint32_t send, done; } steps[] = {
+		{ 0x211003, 0x221003 }, { 0x21100c, 0x22100c }, { 0x10008, 0x20007 },   /* stop, release resources, session end */
+	};
+
+	if (!v.running) {
+		return;
+	}
+	v.running = false;
+	for (unsigned s = 0; s < 3; s++) {
+		const uint32_t p[] = { 12, steps[s].send, SID };
+		bool done = false;
+
+		hfi_send(p);
+		for (unsigned i = 0; i < 80 && !done && hfi_next(300) != 0; i++) {
+			done = msg[1] == steps[s].done;
+		}
+		if (!done) {
+			say("video: no answer to %#x\n", steps[s].send);
+		}
+	}
+	say("video: a session's end: %u in, %u pictures, %u wrong; %llu us a picture in the video core, %llu copying\n", v.sent, v.got,
+	    v.wrong, v.got ? v.spent / v.got / 1000 : 0, v.got ? v.copied / v.got / 1000 : 0);
+}
+
+static int
+video_start(void)
+{
+	v.stride = (v.width + 127) & ~127u;
+	v.rows = (v.height + 31) & ~31u;
+	v.out_count = v.out_size = v.in_count = 0;
+	v.in_busy = v.free = 0;
+	film_next = FILM_PLACE;
+	while (hfi_next(1) != 0) {              /* (nothing of the last session's) */
+	}
+	{ const uint32_t p[] = { 20, 0x10007, SID, 2, v.codec }; hfi_send(p); }
+	if (!hfi_expect(0x20006, "the session")) {
+		return EIO;
+	}
+	v.running = true;
+	property(0x1003, 2, 2, 0, 2);                           /* NV12 (decode_test() has the reasons for each) */
+	property(0x1001, 1, v.width, v.height, 3);
+	property(0x201008, 2, 0x1000003, 0, 2);
+	property(0x1203005, 0x1000002, 0, 0, 1);                /* VDEC_OUTPUT_ORDER: as decoded */
+	for (int round = 0; round < 2; round++) {
+		const uint32_t ask[] = { 20, 0x211009, SID, 1, 0x202001 };
+
+		hfi_send(ask);
+		if (!hfi_expect(0x221009, "the buffers it wants")) {
+			return EIO;
+		}
+		for (uint32_t o = 5; o + 8 <= msg[0] / 4; o += 8) {
+			const uint32_t type = msg[o], bytes = msg[o + 1], least = msg[o + 4], actual = msg[o + 5];
+
+			if (round == 0) {
+				if (type == 1) {
+					v.in_count = least > IN_BUFFERS ? least : IN_BUFFERS;
+				} else if (type == 2) {
+					v.out_count = (least > v.more_out ? least : v.more_out) + 2;
+				}
+				continue;
+			}
+			if (type == 2) {
+				v.out_size = bytes;
+			}
+			if (bytes != 0 && (type == 4 || type == 5 || type >= 0x1000001)) {
+				for (uint32_t i = 0; i < (actual ? actual : 1); i++) {
+					const uint32_t p[] = { 36, 0x11002, SID, type, bytes, 0, bytes, 1, film_take(bytes) };
+
+					if (p[8] == 0) {
+						return ENOMEM;
+					}
+					hfi_send(p);
+				}
+			}
+		}
+		if (round == 0) {
+			if (v.in_count != IN_BUFFERS || v.out_count == 0 || v.out_count > V_OUT_MOST) {
+				say("video: %u in, %u out: more than there is\n", v.in_count, v.out_count);
+				return ENOMEM;
+			}
+			property(0x201001, 1, v.in_count, 0, 2);
+			property(0x201001, 2, v.out_count, 0, 2);
+		}
+	}
+	property(0x20100c, 2, v.out_size, 0, 2);
+	if (v.out_size < v.stride * v.rows * 3 / 2) {
+		return EIO;
+	}
+	for (uint32_t i = 0; i < IN_BUFFERS; i++) {
+		if ((v.in[i] = film_take(IN_SIZE)) == 0) {
+			return ENOMEM;
+		}
+	}
+	for (uint32_t i = 0; i < v.out_count; i++) {
+		if ((v.out[i] = film_take(v.out_size)) == 0) {
+			return ENOMEM;
+		}
+	}
+	{ const uint32_t p[] = { 12, 0x211001, SID }; hfi_send(p); }
+	if (!hfi_expect(0x221001, "its resources loaded")) {
+		return EIO;
+	}
+	{ const uint32_t p[] = { 12, 0x211002, SID }; hfi_send(p); }
+	if (!hfi_expect(0x221002, "the start")) {
+		return EIO;
+	}
+	/* (no line of these left in the cache: what the video core writes must be what is read) */
+	FlushPoC_DcacheRegion(v.cached, FILM_PLACE_SIZE);
+	for (uint32_t i = 0; i < v.out_count; i++) {
+		video_fill(i);
+	}
+	say("video: %ux%u, codec %u: %u buffers of %#x bytes\n", v.width, v.height, v.codec, v.out_count, v.out_size);
+	return 0;
+}
+
+static int
+video_copy(uint32_t i, const struct hakios_video_decode *d)
+{
+	const vm_offset_t from = v.cached + (v.out[i] - FILM_PLACE);
+	int error = 0;
+
+	InvalidatePoC_DcacheRegion(from, v.stride * v.rows * 3 / 2);
+	for (unsigned plane = 0; plane < 2 && error == 0; plane++) {
+		const vm_offset_t rows = from + (plane ? (uint64_t)v.stride * v.rows : 0);
+		const user_addr_t to = plane ? d->uv : d->y;
+		const uint32_t stride = plane ? d->uv_stride : d->y_stride, count = plane ? (v.height + 1) / 2 : v.height;
+
+		if (stride < ((v.width + 1) & ~1u)) {
+			error = EINVAL;
+		} else if (stride == v.stride) {
+			error = copyout((const void *)rows, to, (size_t)stride * (count - 1) + ((v.width + 1) & ~1u));
+		} else {
+			for (uint32_t r = 0; r < count && error == 0; r++) {
+				error = copyout((const void *)(rows + (uint64_t)r * v.stride), to + (uint64_t)r * stride, (v.width + 1) & ~1u);
+			}
+		}
+	}
+	return error;
+}
+
+static int
+video_decode(struct hakios_video_decode *d)
+{
+	uint64_t began = mach_absolute_time(), done, ns;
+	bool taken = false, again = false, came = false;
+	uint32_t i;
+	int error = 0;
+
+	d->got = 0;
+	if (!v.running) {
+		return ENXIO;
+	}
+	if (d->size == 0 || d->size > IN_SIZE) {
+		return EFBIG;
+	}
+start:
+	taken = came = false;
+	if (v.in_busy == (1u << IN_BUFFERS) - 1) {
+		return EBUSY;
+	}
+	i = (uint32_t)__builtin_ctz(~v.in_busy);
+	if ((error = copyin(d->data, (void *)(v.cached + (v.in[i] - FILM_PLACE)), d->size)) != 0) {
+		return error;
+	}
+	FlushPoC_DcacheRegion(v.cached + (v.in[i] - FILM_PLACE), (d->size + 63) & ~63u);
+	__builtin_arm_dsb(0xf);
+	{
+		const uint32_t p[] = { 60, 0x211004, SID, 0, v.sent * 33333, 0, 0, 0, 0, IN_SIZE, d->size, i, v.in[i], 0, 0 };
+
+		hfi_send(p);
+	}
+	v.in_busy |= 1u << i;
+	v.sent++;
+	/* until its picture is there, or it is taken and none has come for a while (a field, a part of a picture) */
+	while (!came) {
+		if (hfi_next(taken ? 40 : 1000) == 0) {
+			if (!taken) {
+				say("video: nothing for a second (picture %u)\n", v.sent);
+				v.wrong++;
+				return ETIMEDOUT;
+			}
+			break;
+		}
+		if (msg[1] == 0x221007) {
+			if (msg[6] < IN_BUFFERS) {
+				v.in_busy &= ~(1u << msg[6]);
+				taken = taken || msg[6] == i;
+			}
+			if (msg[3] != 0) {
+				v.wrong++;
+				d->flags = msg[3];
+			}
+		} else if (msg[1] == 0x221008) {
+			const uint32_t tag = msg[21], flags = msg[8];
+
+			if (tag >= v.out_count) {
+				continue;
+			}
+			if (msg[13] == 0) {
+				video_fill(tag);
+				continue;
+			}
+			done = mach_absolute_time();
+			absolutetime_to_nanoseconds(done - began, &ns);
+			v.spent += ns;
+			error = video_copy(tag, d);
+			absolutetime_to_nanoseconds(mach_absolute_time() - done, &ns);
+			v.copied += ns;
+			v.got++;
+			d->got = 1;
+			d->flags = msg[5];
+			came = true;
+			if ((flags & 0x200) == 0) {             /* (READONLY: still looked at by pictures to come; an event gives it back) */
+				video_fill(tag);
+			} else {
+				v.free |= 1u << tag;
+			}
+		} else if (msg[1] == 0x21001 && msg[3] == 0x1000006) {
+			for (uint32_t b = 0; b < v.out_count; b++) {
+				if (v.out[b] == msg[6] && (v.free & 1u << b)) {
+					v.free &= ~(1u << b);
+					video_fill(b);
+				}
+			}
+		} else if (msg[1] == 0x21001 && msg[3] == 0x1000003) {
+			if (msg[4] == 0x1000001) {
+				const uint32_t p[] = { 12, 0x21100d, SID };
+
+				hfi_send(p);
+			} else if (!again) {
+				/* the film wants more pictures than were given: what it wants now, and everything anew */
+				const uint32_t ask[] = { 20, 0x211009, SID, 1, 0x202001 };
+
+				again = true;
+				hfi_send(ask);
+				if (hfi_expect(0x221009, "the buffers it wants now")) {
+					for (uint32_t o = 5; o + 8 <= msg[0] / 4; o += 8) {
+						if (msg[o] == 2) {
+							v.more_out = msg[o + 4];
+						}
+					}
+				}
+				say("video: this film wants %u pictures: again\n", v.more_out);
+				video_stop();
+				if ((error = video_start()) != 0) {
+					return error;
+				}
+				goto start;
+			} else {
+				return EIO;
+			}
+		} else if (msg[1] == 0x21001) {
+			say("video: event %#x: %#x %#x\n", msg[3], msg[4], msg[5]);
+			if (msg[3] == 1 || msg[3] == 2) {
+				v.wrong++;
+				return EIO;
+			}
+		}
+	}
+	return error;
+}
+
+static int
+video_open(__unused dev_t dev, __unused int flags, __unused int type, __unused proc_t p)
+{
+	int error = EBUSY;
+
+	lck_mtx_lock(&video_lock);
+	if (!v.open) {
+		const vm_offset_t cached = v.cached;
+
+		bzero(&v, sizeof(v));
+		v.cached = cached;
+		v.open = true;
+		error = 0;
+	}
+	lck_mtx_unlock(&video_lock);
+	return error;
+}
+
+static int
+video_close(__unused dev_t dev, __unused int flags, __unused int type, __unused proc_t p)
+{
+	lck_mtx_lock(&video_lock);
+	video_stop();
+	v.open = false;
+	lck_mtx_unlock(&video_lock);
+	return 0;
+}
+
+static int
+video_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags, __unused proc_t p)
+{
+	int error = ENOTTY;
+
+	lck_mtx_lock(&video_lock);
+	if (command == HAKIOS_VIDEO_START) {
+		const struct hakios_video_start *s = (const void *)data;
+
+		video_stop();
+		if (s->width < 64 || s->height < 64 || s->width > 1920 || s->height > 1920 || s->width * s->height > 1920 * 1088 ||
+		    s->codec != 2) {
+			error = EINVAL;
+		} else {
+			v.codec = s->codec;
+			v.width = s->width;
+			v.height = s->height;
+			v.more_out = v.sent = v.got = v.wrong = 0;
+			v.spent = v.copied = 0;
+			error = video_start();
+			if (error != 0) {
+				video_stop();
+			}
+		}
+	} else if (command == HAKIOS_VIDEO_DECODE) {
+		error = video_decode((struct hakios_video_decode *)data);
+	}
+	lck_mtx_unlock(&video_lock);
+	return error;
+}
+
+static const struct cdevsw video_cdevsw = {
+	.d_open = video_open, .d_close = video_close, .d_read = eno_rdwrt, .d_write = eno_rdwrt,
+	.d_ioctl = video_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static void
+video_init(void)
+{
+	int major;
+
+	if ((v.cached = io_map(FILM_PLACE, FILM_PLACE_SIZE, VM_WIMG_COPYBACK, VM_PROT_DEFAULT, false)) == 0) {
+		say("video: the film's place is not mapped\n");
+		return;
+	}
+	major = cdevsw_add(-1, &video_cdevsw);
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-video") == NULL) {
+		say("video: /dev/hakios-video cannot be made\n");
+		return;
+	}
+	say("video: /dev/hakios-video: H.264 in the video core\n");
+}
+
 void
 hakios_venus_boot(void)
 {
@@ -763,9 +1146,15 @@ hakios_venus_boot(void)
 			uint32_t film = 0;
 			thread_t thread;
 
-			if (hfi_open() && PE_parse_boot_argn("venus_test", &film, sizeof(film)) && film != 0 &&
-			    kernel_thread_start(decode_test, NULL, &thread) == KERN_SUCCESS) {
-				thread_deallocate(thread);
+			if (!hfi_open()) {
+				return;
+			}
+			if (PE_parse_boot_argn("venus_test", &film, sizeof(film)) && film != 0) {
+				if (kernel_thread_start(decode_test, NULL, &thread) == KERN_SUCCESS) {
+					thread_deallocate(thread);
+				}
+			} else {
+				video_init();
 			}
 			return;
 		}
