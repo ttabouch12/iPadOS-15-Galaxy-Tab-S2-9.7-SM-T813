@@ -122,7 +122,12 @@ take(const char *dir, const char *name, vfs_context_t ctx)
 	e->type = vnode_vtype(vp);
 	if (error == 0 && (e->type == VREG || e->type == VLNK)) {
 		e->data_room = e->type == VLNK ? MAXPATHLEN : (uint32_t)MIN(va.va_data_size, FILE_MOST) + 1;
-		e->data = kalloc_data(e->data_room, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+		e->data = kalloc_data(e->data_room, Z_WAITOK | Z_ZERO);         /* (more than 128 KB is not to be had with Z_NOFAIL) */
+		if (e->data == NULL) {
+			vnode_put(vp);
+			note("no memory", e->path, ENOMEM);
+			goto drop;
+		}
 		if (e->type == VREG) {
 			int left = 0;
 
