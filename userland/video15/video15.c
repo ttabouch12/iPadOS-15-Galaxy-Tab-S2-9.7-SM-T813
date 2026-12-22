@@ -265,8 +265,16 @@ decode_frame(void *decoder, void *frame, CMSampleBufferRef sample, uint32_t flag
 		CVPixelBufferUnlockBaseAddress(picture, 0);
 	}
 	if (error == 0) {
-		CVBufferSetAttachments(picture, CMFormatDescriptionGetExtensions(d->format) != NULL ?
-		    CMFormatDescriptionGetExtensions(d->format) : NULL, kCVAttachmentMode_ShouldPropagate);
+		const CFStringRef keys[] = { kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrixKey,
+			kCVImageBufferCleanApertureKey, kCVImageBufferPixelAspectRatioKey };
+
+		for (int i = 0; i < 5; i++) {
+			CFTypeRef value = CMFormatDescriptionGetExtension(d->format, keys[i]);
+
+			if (value != NULL) {
+				CVBufferSetAttachment(picture, keys[i], value, kCVAttachmentMode_ShouldPropagate);
+			}
+		}
 	}
 	vt.emit(d->session, frame, error, error ? kVTDecodeInfo_FrameDropped : 0, error ? NULL : picture);
 	if (picture != NULL) {
