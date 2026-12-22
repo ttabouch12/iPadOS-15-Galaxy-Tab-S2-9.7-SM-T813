@@ -1215,7 +1215,27 @@ apfs_mountroot(mount_t mp, vnode_t devvp, vfs_context_t ctx)
 
 	(void)PE_parse_boot_argn("apfs_root_c", &c, sizeof(c));
 	(void)PE_parse_boot_argn("apfs_root_v", &v, sizeof(v));
-	return apfs_mount_common(mp, devvp, ctx, c, v);
+	int error = apfs_mount_common(mp, devvp, ctx, c, v);
+	uint32_t staged = 0;
+
+	/*
+	 * staged_apps=1: the applications iOS installs from /private/var/staged_system_apps after a restore (Files, Notes,
+	 * Calendar ...) show in /Applications, as userland/build.sh moves them there for its own image; nothing is written.
+	 */
+	if (error == 0 && PE_parse_boot_argn("staged_apps", &staged, sizeof(staged)) && staged != 0) {
+		struct apfs_mount *am = vfs_fsprivate(mp);
+		uint64_t apps = 0, from = 0;
+
+		apfs_lock(am);
+		if (apfs_path_lookup(&am->am_vol, "/Applications", &apps, NULL) == 0 &&
+		    apfs_path_lookup(&am->am_vol, "/private/var/staged_system_apps", &from, NULL) == 0) {
+			am->am_staged = from;
+			am->am_apps = apps;
+		}
+		apfs_unlock(am);
+		hakios_say("staged_apps: /Applications is directory %llu, the staged ones' %llu\n", am->am_apps, am->am_staged);
+	}
+	return error;
 }
 
 /*

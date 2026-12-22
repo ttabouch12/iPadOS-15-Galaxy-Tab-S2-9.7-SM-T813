@@ -170,6 +170,7 @@ struct apfs_mount {
 	 */
 	struct apfs_synth *am_synth;        /* APFS_SYNTH_MAX of them, made at the first */
 	uint32_t           am_nsynth;
+	uint64_t           am_apps, am_staged;  /* /Applications, and the directory whose entries show in it too (staged_apps=1) */
 };
 
 /* The private part of a vnode: which object it is. */

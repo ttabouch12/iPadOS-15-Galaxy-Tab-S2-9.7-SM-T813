@@ -313,6 +313,9 @@ apfs_vnop_lookup(struct vnop_lookup_args *ap)
 	} else {
 		error = apfs_lookup(&am->am_vol, dn->an_id, cnp->cn_nameptr,
 		    (size_t)cnp->cn_namelen, &id, &dt);
+		if (error == ENOENT && dn->an_id == am->am_apps && am->am_apps != 0) {
+			error = apfs_lookup(&am->am_vol, am->am_staged, cnp->cn_nameptr, (size_t)cnp->cn_namelen, &id, &dt);
+		}
 	}
 	if (error == ENOENT && am->am_nsynth > 0) {
 		const struct apfs_synth *sy = apfs_synth_find(am, dn->an_id, cnp->cn_nameptr,
@@ -917,6 +920,9 @@ apfs_vnop_readdir(struct vnop_readdir_args *ap)
 		apfs_lock(am);
 		if (an->an_id < APFS_SYNTH_BASE) {
 			error = apfs_readdir(&am->am_vol, an->an_id, apfs_readdir_cb, &rc);
+			if (error == 0 && an->an_id == am->am_apps && am->am_apps != 0) {
+				error = apfs_readdir(&am->am_vol, am->am_staged, apfs_readdir_cb, &rc);
+			}
 		}
 		/* the synthetic directories in this one, after what is on the volume */
 		for (i = 0; error == 0 && i < am->am_nsynth; i++) {

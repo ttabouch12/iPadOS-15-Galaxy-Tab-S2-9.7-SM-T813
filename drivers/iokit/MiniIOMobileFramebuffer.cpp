@@ -2861,7 +2861,19 @@ IOMobileFramebuffer::presenter(void)
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 {
-	hakios_cpufreq_hint();                  /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
+	/* (a frame soon after the one before: the interface moves -- board/cpufreq.c GOV_HINT_MS. Not each of the home screen's
+	 * clock's 20 a second: they held the big cores at the top of their table with nobody there, and the heat of it took
+	 * that speed away when a finger came; a touch is a hint of its own) */
+	static uint64_t frame_before, frame_near;
+	const uint64_t frame_now = mach_absolute_time();
+
+	if (frame_near == 0) {
+		nanoseconds_to_absolutetime(40 * NSEC_PER_MSEC, &frame_near);
+	}
+	if (frame_now - frame_before < frame_near) {
+		hakios_cpufreq_hint();
+	}
+	frame_before = frame_now;
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
 	uint32_t layers = 0;
