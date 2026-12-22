@@ -284,7 +284,9 @@ touch_library(vfs_context_t ctx)
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
-		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard; " VAR "/hakios/libhakios-video15.dylib mediaserverd; "
+		strlcpy(exec_inject_conf, TOUCH15 " backboardd SpringBoard Preferences SBRendererService MobileSafari MobileSlideShow MobileNotes MobileMail MobileCal "
+		    "DocumentsApp Files Music Podcasts Books AppStore News Maps Reminders Home FaceTime MobileSMS Shortcuts Tips VoiceMemos Stocks "
+		    "PhotosReliveWidget chronod IconServicesAgent iconservicesagent; " VAR "/hakios/libhakios-video15.dylib mediaserverd; "
 		    VAR "/hakios/libhakios-brightness.dylib backboardd SpringBoard Preferences", sizeof(exec_inject_conf));
 		uint32_t stacks = 0;
 

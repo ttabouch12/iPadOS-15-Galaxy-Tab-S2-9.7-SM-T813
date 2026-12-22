@@ -553,6 +553,58 @@ opengl_es(void)
 }
 
 
+/*
+ * CoreImage in the programs. Without a Metal device a CIContext makes itself an EAGLContext, and only the window server has the library
+ * behind one: -[EAGLContext getMacroContextPrivate] is nil elsewhere, and CI::GLContext::init() calls through it (22 December: Settings
+ * ended with a jump to 0, drawing an icon). So each is asked for with the option "software_renderer".
+ */
+static void *(*original_ci_init)(void *, void *, CFDictionaryRef);
+
+static void *
+ci_init(void *self, void *selector, CFDictionaryRef options)
+{
+	CFMutableDictionaryRef with = options != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, options) :
+	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	void *made;
+
+	CFDictionarySetValue(with, CFSTR("software_renderer"), kCFBooleanTrue);
+	made = original_ci_init(self, selector, with);
+	CFRelease(with);
+	return made;
+}
+
+/* the name and the reason of an exception nobody took, into the log: the crash alone says neither */
+extern void *objc_setUncaughtExceptionHandler(void (*handler)(void *));
+
+static void
+exception_said(void *exception)
+{
+	static const char *const what[] = { "name", "reason" };
+	char text[2][300] = { "?", "?" };
+
+	for (unsigned i = 0; i < 2; i++) {
+		CFStringRef s = ((CFStringRef (*)(void *, void *))objc_msgSend)(exception, sel_registerName(what[i]));
+
+		if (s != NULL) {
+			CFStringGetCString(s, text[i], sizeof(text[i]), kCFStringEncodingUTF8);
+		}
+	}
+	say("hakios: %s: exception %s: %s\n", getprogname(), text[0], text[1]);
+}
+
+static void
+program_start(void)
+{
+	void *class = objc_getClass("CIContext");
+	void *method = class ? class_getInstanceMethod(class, sel_registerName("initWithOptions:")) : NULL;
+
+	if (method != NULL) {
+		original_ci_init = (void *(*)(void *, void *, CFDictionaryRef))method_getImplementation(method);
+		method_setImplementation(method, (void *)ci_init);
+	}
+	objc_setUncaughtExceptionHandler(exception_said);
+}
+
 __attribute__((constructor))
 static void
 touch15_init(void)
@@ -567,5 +619,8 @@ touch15_init(void)
 		idle_timer_start();
 		setup_skip();
 		light_text_start();
+		program_start();
+	} else {
+		program_start();
 	}
 }
