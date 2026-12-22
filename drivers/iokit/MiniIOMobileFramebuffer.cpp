@@ -1635,11 +1635,13 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 		}
 		*address = MiniIOSurfaceScanoutAddress(t);
 		if (*address == 0 || (*address & 63) != 0 || t->info.width != fPanelHeight || t->info.height != fPanelWidth ||
-		    !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
-			t->release();
+		    t->info.bytesPerRow != fRowBytes || !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
+			MiniIOSurfaceDrop(t);
 			return NULL;
 		}
-		t->release();           /* (flipShowSurface() holds it while it is shown) */
+		/* (flipShowSurface() holds it while it is shown. MiniIOSurfaceCopy()'s hold goes back with Drop(): with release() alone the
+		 * surface was freed under the GPU's driver at the first turned frame, t2 of 21.12) */
+		MiniIOSurfaceDrop(t);
 		gT813Turned++;
 		return t;
 	}

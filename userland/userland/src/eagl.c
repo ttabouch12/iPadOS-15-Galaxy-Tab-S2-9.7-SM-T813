@@ -804,10 +804,11 @@ turn_surface_new(int width, int height)
 		CFNumberCreate(NULL, kCFNumberIntType, &bpe), CFNumberCreate(NULL, kCFNumberIntType, &row),
 		CFNumberCreate(NULL, kCFNumberSInt32Type, &format) };
 	CFNumberRef alloc = CFNumberCreate(NULL, kCFNumberIntType, &size);
-	const void *keys[6] = { kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow,
-		kIOSurfacePixelFormat, kIOSurfaceAllocSize };
-	const void *values[6] = { n[0], n[1], n[2], n[3], n[4], alloc };
-	CFDictionaryRef d = CFDictionaryCreate(NULL, keys, values, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	/* (the region: how the kernel knows a frame for the display, and gives it one of its pieces: MiniIOSurface.cpp) */
+	const void *keys[7] = { kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow,
+		kIOSurfacePixelFormat, kIOSurfaceAllocSize, CFSTR("IOSurfaceMemoryRegion") };
+	const void *values[7] = { n[0], n[1], n[2], n[3], n[4], alloc, CFSTR("PurpleGfxMem") };
+	CFDictionaryRef d = CFDictionaryCreate(NULL, keys, values, 7, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	IOSurfaceRef s = IOSurfaceCreate(d);
 
 	CFRelease(d);
