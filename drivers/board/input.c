@@ -394,9 +394,31 @@ tour(void *after, __unused wait_result_t w)
 	/* boot-arg tour_end=1: four times to and fro, then Control Center pulled down and left open (for the picture at the run's
 	 * end); 2: Settings, from the dock, instead; 3: Control Center at once; 4: the notifications at once; 5: Control Center and its brightness slider */
 	PE_parse_boot_argn("tour_end", &end, sizeof(end));
-	for (unsigned i = 0; end == 0 || ((end < 3 || end == 6) && i < 4); i++) {
+	for (unsigned i = 0; (end == 0 && !PE_parse_boot_argn("taps", &(uint32_t){ 0 }, sizeof(uint32_t))) || ((end != 0 && end < 3 || end == 6) && i < 4); i++) {
 		tour_swipe(52000, 30000, 10000, 30000);
 		tour_swipe(10000, 30000, 52000, 30000);
+	}
+	/* boot-arg taps=X:Y:S,...: taps, S seconds after each; X and Y as in the log's picture (576 by 768) */
+	static char taps[512];
+	if (PE_parse_boot_argn("taps", taps, sizeof(taps))) {
+		uint32_t n[3] = { 0 }, at = 0;
+		for (const char *c = taps;; c++) {
+			if (*c >= '0' && *c <= '9') {
+				n[at] = n[at] * 10 + (uint32_t)(*c - '0');
+			} else if (*c == ':' && at < 2) {
+				at++;
+			} else {
+				const uint32_t x = n[0] * 65535 / 576, y = n[1] * 65535 / 768;
+				touch_post(HAKIOS_TOUCH_DOWN, 0, x, y, false);
+				delay_for_interval(70, NSEC_PER_MSEC);
+				touch_post(HAKIOS_TOUCH_UP, 0, x, y, false);
+				delay_for_interval(n[2] != 0 ? n[2] * 1000 : 350, NSEC_PER_MSEC);
+				n[0] = n[1] = n[2] = at = 0;
+				if (*c != ',') {
+					break;
+				}
+			}
+		}
 	}
 	say("tour: the last touch\n");
 	if (end == 1 || end == 3 || end == 5) {
