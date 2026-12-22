@@ -57,6 +57,10 @@
 #define SILENCE         8               /* samples no larger than this are silence */
 #define REC_MAX_SECONDS 1200            /* 220 MB */
 
+/* (into the loader's log as well: what is only in the kernel's own message buffer is gone with a run) */
+extern void hakios_tl(const char *format, ...);
+#define printf(...)     hakios_tl(__VA_ARGS__)
+
 struct rec_header {
 	char     magic[8];              /* "RWSND001" */
 	uint32_t rate, channels;        /* HAKIOS_AUDIO_RATE, HAKIOS_AUDIO_CHANNELS; the samples are 16-bit */
@@ -227,8 +231,15 @@ hakios_audio_set_sink(const char *name, hakios_audio_sink_t sink)
 }
 
 static int
-audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, struct proc *p)
 {
+	static unsigned told;
+	char name[32] = "?";
+
+	if (told++ < 8) {
+		proc_name(proc_pid(p), name, sizeof(name));
+		printf("hakios-audio: opened by %s\n", name);
+	}
 	return 0;
 }
 
