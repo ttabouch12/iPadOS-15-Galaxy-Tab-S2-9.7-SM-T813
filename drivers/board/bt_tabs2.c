@@ -125,6 +125,7 @@ uart_send(const uint8_t *data, unsigned length)
 }
 
 static uint32_t rx_word;
+static unsigned rx_quiet = 270;         /* us */
 static unsigned rx_left;                /* of the FIFO's word: bytes not handed on yet */
 
 static bool
@@ -140,7 +141,15 @@ receive_byte(uint8_t *byte, uint64_t deadline)
 			sleep_us(100);
 			continue;
 		}
-		if (count < 4 && !(rd(SR) & 1)) {       /* (less than a word: pushed out) */
+		if (count < 4) {
+			/* less than a word is pushed out only once nothing more comes (three bytes' time): one that came
+			 * between the look and the push was lost */
+			spin_us(rx_quiet);
+			if (!(rd(SR) & 1) && (rd(RXFS) >> 7 & 7) != count) {
+				continue;
+			}
+		}
+		if (count < 4 && !(rd(SR) & 1)) {
 			wr(CR, 4u << 8);
 			rx_word = rd(RF);
 			wr(CR, 8u << 4);
@@ -181,7 +190,8 @@ tabs2_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 	deadline = now_us() + 200000;
 	while (have < header || have < (length = bt_h4_length(h4, have))) {
 		if ((have >= header && length > room) || !receive_byte(&h4[have], deadline)) {
-			say("bt: a packet of kind %u cut short after %u bytes\n", h4[0], have);
+			say("bt: a packet of kind %u cut short after %u bytes: %02x %02x %02x %02x %02x %02x\n", h4[0], have, h4[0], h4[1],
+			    h4[2], h4[3], h4[4], h4[5]);
 			return -1;
 		}
 		have++;
@@ -320,6 +330,7 @@ bt_thread(void *after, __unused wait_result_t w)
 		wr(gcc + 0x2044, rd(gcc + 0x2044) | 1);
 		(void)wait_for(gcc + 0x2044, 1, 0);
 		wr(CSR, 0xff);
+		rx_quiet = 12;
 		sleep_ms(300);
 		rx_left = 0;
 	}
