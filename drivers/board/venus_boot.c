@@ -7,6 +7,7 @@
  * messages (HFI) are step 2. Every step is said, prefixed "venus:".
  */
 #include <kern/clock.h>
+#include <kern/cpu_data.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>
@@ -195,7 +196,34 @@ venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest,
 		__builtin_arm_dsb(0xf);
 	}
 	say("venus: the image is there, %u words differ\n", differ);
-	r = pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer);
+	uint64_t function = SCM_SIP | SCM_PAS_AUTH_AND_RESET;
+	uint32_t resumed = 0;
+
+	/*
+	 * A call this long is preempted by interrupts and made again with its session -- which is this processor's: resumed on
+	 * another, TrustZone does not know it (-2, five boots). So no other thread and no other processor until it is over;
+	 * the interrupts are taken.
+	 */
+	disable_preemption();
+	{
+		register uint64_t x0 __asm__("x0"), x1 __asm__("x1"), x2 __asm__("x2"), x3 __asm__("x3"), x4 __asm__("x4"), x5 __asm__("x5"),
+		    x6 __asm__("x6"), x7 __asm__("x7");
+
+		x0 = function; x6 = 0;
+		for (;; resumed++) {
+			x1 = SCM_ONE_VALUE; x2 = PAS_VENUS; x3 = x4 = x5 = x7 = 0;
+			__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3), "+r" (x4), "+r" (x5), "+r" (x6), "+r" (x7) :
+			    : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+			if (x0 != SCM_INTERRUPTED || resumed > 1000000) {
+				break;
+			}
+		}
+		r = (int32_t)x0;
+		answer = x1;
+	}
+	enable_preemption();
+	say("venus: TrustZone, authenticate and start: %d, answer %#llx, interrupted %u times\n", r, answer, resumed);
+	r = r != 0 ? r : (int)answer;
 	tz_log();
 	return r == 0;
 }
