@@ -1014,6 +1014,7 @@ linuxkpi_dev_alloc_skb(size_t size, gfp_t gfp)
 	skb = (struct sk_buff *)roundup2((uintptr_t)raw, 64);
 	skb->m = raw;				/* (the field FreeBSD keeps for what is behind a buffer) */
 	skb->prev = skb->next = skb;
+	__atomic_store_n((int *)&skb->refcnt, 0, __ATOMIC_RELAXED);
 	skb->shinfo = (struct skb_shared_info *)((uint8_t *)skb + roundup2(sizeof(struct sk_buff), 64));
 	skb->truesize = size + NET_SKB_PAD;
 #ifdef LX_ATH10K
@@ -1031,6 +1032,14 @@ void
 linuxkpi_kfree_skb(struct sk_buff *skb)
 {
 	if (skb == NULL) {
+		return;
+	}
+	/*
+	 * skb_get() counts one more holder (0: only the one who made it), and the last one frees it. Freed at the first call, a frame
+	 * ath10k sends over SDIO (ath10k_htt_tx_hl() holds it twice: for the bus, and for the firmware's word that it is sent) went
+	 * while it was still in one of the bus's queues: a data abort in ath10k_htc_tx_complete_work() 3 s after a network was joined.
+	 */
+	if (__atomic_fetch_sub((int *)&skb->refcnt, 1, __ATOMIC_ACQ_REL) > 0) {
 		return;
 	}
 	if (in_pool(skb->head, 1) && skb->head >= pool.memory + POOL_RINGS) {
