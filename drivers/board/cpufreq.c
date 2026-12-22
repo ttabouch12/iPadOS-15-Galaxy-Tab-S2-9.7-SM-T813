@@ -873,12 +873,24 @@ a72_volts(uint32_t mv)
 {
 	const uint32_t target = FTS_STEPS(mv * 1000);
 
+	if (a72_step == 0) {
+		a72_step = FTS_STEPS(1000000);
+	}
 	while (a72_step != target) {
 		a72_step = a72_step < target ? MIN(a72_step + 5, target) : MAX(a72_step - 5, target);
-		a72_wr(a72_out + 0x10, a72_step);
-		a72_wr(a72_out, 0x41 << 4);
-		if (!a72_poll(a72_out + 0x08, 1, 1, 10000) || (a72_rd(a72_out + 0x08) & 0xe) != 0) {
-			return false;
+		/* (the bus is shared: a write that lost it to another master is made again) */
+		for (unsigned tries = 0;; tries++) {
+			a72_wr(a72_out + 0x10, a72_step);
+			a72_wr(a72_out, 0x41 << 4);
+			if (a72_poll(a72_out + 0x08, 1, 1, 10000) && (a72_rd(a72_out + 0x08) & 0xe) == 0) {
+				break;
+			}
+			if (tries == 20) {
+				tell("a72: the supply did not take step %#x: status %#x\n", a72_step, a72_rd(a72_out + 0x08));
+				a72_step = 0;           /* (unknown: written from the start next time) */
+				return false;
+			}
+			delay(200);
 		}
 		delay(40);
 	}
@@ -933,7 +945,7 @@ a72_guard(void *argument, __unused wait_result_t result)
 {
 	static const int over[A72_LEVELS] = { 2000, 1020, 950, 900 };   /* a level is not used from this temperature on */
 	const unsigned most = (unsigned)(uintptr_t)argument;
-	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0;
+	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0, failed = 0;
 	int highest = -1000, t = 0;
 	unsigned which = 0;
 	uint64_t span;
@@ -957,8 +969,13 @@ a72_guard(void *argument, __unused wait_result_t result)
 		want = MIN(want, cap);
 		if (want != at) {
 			if (!a72_go(at, want)) {
-				tell("a72: from level %u to %u: not taken: no more changes\n", at, want);
-				return;
+				tell("a72: from level %u to %u: not taken (%u): pll %#x, source %#x %#x\n", at, want, failed, a72_rd(a72_pll + 0x1c),
+				    a72_rd(a72_mux), a72_rd(a72_mux + 4));
+				if (++failed == 50) {
+					return;
+				}
+				delay_for_interval(50, NSEC_PER_MSEC);
+				continue;
 			}
 			at = want;
 			changes++;
