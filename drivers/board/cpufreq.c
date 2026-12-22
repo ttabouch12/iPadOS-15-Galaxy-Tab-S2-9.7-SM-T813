@@ -774,7 +774,7 @@ hakios_cpufreq_quiesce(void)
  * PM8004 S2 (SPMI SID 5, 0x1700, FTS2.5: 80 mV + 5 mV a step), at 1.0 V; the boot loader cannot raise them, since they are
  * powered up only when this kernel starts them. Here, once they run: the supply first, 25 mV at a time, then the cluster's
  * own PLL, then the mux onto it with a divider that comes down in steps (clock-cpu-8976.c: a72ss_hf_pll, a72ssmux source 5).
- * boot-arg a72=L: 19.2 MHz x L. 50 to 72 (1382.4 MHz) at 1.05 V, up to 94 (1804.8 MHz) at 1.15 V.
+ * boot-arg a72=L: 19.2 MHz x L at most, 72 to 94 (1804.8 MHz): a72_levels, while the interface moves and the chip is cool enough.
  */
 #define A72_SPMI_CORE   0x0200f000ull
 #define A72_SPMI_CHNLS  0x02400000ull
@@ -808,11 +808,8 @@ a72_poll(vm_offset_t a, uint32_t mask, uint32_t want, unsigned us)
 	return false;
 }
 
-/*
- * The MSM8976's temperatures (TSENS, eleven sensors: msm-tsens.c, msm8976.dtsi; two calibration points a sensor in the fuses,
- * at 30 and 120 degrees), four times a second: nothing else here keeps the A72s from cooking at 1.8 GHz. From 85 degrees on they run
- * at two thirds of their clock (the same PLL over 1.5), from 95 at 800 MHz (GPLL0), and get it back 10 degrees below.
- */
+/* The MSM8976's temperatures (TSENS, eleven sensors: msm-tsens.c, msm8976.dtsi; two calibration points a sensor in the fuses, at 30
+ * and 120 degrees). */
 static vm_offset_t a72_mux;
 static int a72_code30[11], a72_code120[11];
 
@@ -861,38 +858,127 @@ soc_tenths(unsigned *which)
 	return most;
 }
 
-static void
-a72_guard(__unused void *argument, __unused wait_result_t result)
+/*
+ * What the A72s run at: Samsung's own table's voltages for this tablet, read from its regulator while its kernel ran (22.12.2026:
+ * 0.895 V at 883 MHz, 1.005 at 1382, 1.085 at 1613, 1.155 at 1805: the chip's fuses and its CPR), 10 mV added. All of them at
+ * 1.15 V all the time took the chip past 105 degrees, where the firmware pulls its reset (the time reads 0, everything panics).
+ */
+static const struct a72_level { uint32_t l, mv; } a72_levels[] = { { 0, 910 }, { 72, 1015 }, { 84, 1095 }, { 94, 1165 } };
+#define A72_LEVELS      (sizeof(a72_levels) / sizeof(a72_levels[0]))
+static vm_offset_t a72_out, a72_pll;
+static uint32_t a72_step;               /* the supply's step now: 80 mV and 5 mV each */
+
+static bool
+a72_volts(uint32_t mv)
 {
-	static const uint32_t cfg[] = { 5u << 8 | 1, 5u << 8 | 2, 4u << 8 | 1 };
-	static const char *const name[] = { "full", "two thirds", "800 MHz" };
-	unsigned at = 0, looks = 0;
-	int highest = -1000;
+	const uint32_t target = FTS_STEPS(mv * 1000);
 
+	while (a72_step != target) {
+		a72_step = a72_step < target ? MIN(a72_step + 5, target) : MAX(a72_step - 5, target);
+		a72_wr(a72_out + 0x10, a72_step);
+		a72_wr(a72_out, 0x41 << 4);
+		if (!a72_poll(a72_out + 0x08, 1, 1, 10000) || (a72_rd(a72_out + 0x08) & 0xe) != 0) {
+			return false;
+		}
+		delay(40);
+	}
+	delay(100);
+	return true;
+}
+
+static bool
+a72_source(uint32_t cfg)
+{
+	a72_wr(a72_mux + 4, cfg);
+	a72_wr(a72_mux, a72_rd(a72_mux) | 1);
+	return a72_poll(a72_mux, 1, 0, 500);
+}
+
+/* from one level to another: over 800 MHz (GPLL0), as the PLL is set anew; the voltage first on the way up, last on the way down */
+static bool
+a72_go(unsigned from, unsigned to)
+{
+	const uint32_t l = a72_levels[to].l;
+
+	if (to > from && !a72_volts(a72_levels[to].mv)) {
+		return false;
+	}
+	if (!a72_source(4u << 8 | 1)) {
+		return false;
+	}
+	if (l != 0) {
+		a72_wr(a72_pll, 0);
+		a72_wr(a72_pll + 0x4, l);
+		a72_wr(a72_pll, 1u << 1);
+		delay(10);
+		a72_wr(a72_pll, 1u << 2 | 1u << 1);
+		delay(60);
+		if (!a72_poll(a72_pll + 0x1c, 1u << 16, 1u << 16, 500)) {
+			return false;           /* (at 800 MHz then) */
+		}
+		a72_wr(a72_pll, 1u << 2 | 1u << 1 | 1u);
+		if (!a72_source(5u << 8 | 2)) {
+			return false;
+		}
+		delay(20);
+		if (!a72_source(5u << 8 | 1)) {
+			return false;
+		}
+	}
+	return to > from || a72_volts(a72_levels[to].mv);
+}
+
+static void
+a72_guard(void *argument, __unused wait_result_t result)
+{
+	static const int over[A72_LEVELS] = { 2000, 950, 880, 820 };   /* a level is not used from this temperature on */
+	const unsigned most = (unsigned)(uintptr_t)argument;
+	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0;
+	int highest = -1000, t = 0;
+	unsigned which = 0;
+	uint64_t span;
+
+	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &span);
+	thread_set_thread_name(current_thread(), "hakios a72");
 	for (;;) {
-		unsigned which = 0, want;
-		int t = soc_tenths(&which);
+		const uint64_t hint = os_atomic_load(&gov_hint_at, relaxed);
+		unsigned want = hint != 0 && mach_absolute_time() - hint < span ? most : 1;
 
-		highest = MAX(highest, t);
-		want = t >= 950 ? 2 : t >= 850 ? MAX(at, 1) : t < 750 ? 0 : at;
+		if (ticks++ % 12 == 0) {
+			t = soc_tenths(&which);
+			highest = MAX(highest, t);
+			while (cap > 0 && t >= over[cap]) {
+				cap--;
+			}
+			if (cap < most && t < over[cap + 1] - 40) {
+				cap++;
+			}
+		}
+		want = MIN(want, cap);
 		if (want != at) {
-			a72_wr(a72_mux + 4, cfg[want]);
-			a72_wr(a72_mux, a72_rd(a72_mux) | 1);
-			(void)a72_poll(a72_mux, 1, 0, 500);
-			tell("soc: %d.%d C (sensor %u): the A72s at %s speed\n", t / 10, t % 10, which, name[want]);
+			if (!a72_go(at, want)) {
+				tell("a72: from level %u to %u: not taken: no more changes\n", at, want);
+				return;
+			}
 			at = want;
+			changes++;
 		}
-		if (looks++ % 40 == 0) {
-			tell("soc: %d.%d C (sensor %u), highest so far %d.%d, the A72s at %s speed\n", t / 10, t % 10, which, highest / 10,
-			    highest % 10, name[at]);
+		all++;
+		high += at == most;
+		if (ticks % 1200 == 0) {
+			tell("soc: %d.%d C (sensor %u), highest so far %d.%d; the A72s at %u MHz, at most %u, at the top %u%% of the time, %u changes\n",
+			    t / 10, t % 10, which, highest / 10, highest % 10, at == 0 ? 800 : a72_levels[at].l * 192 / 10,
+			    cap == 0 ? 800 : a72_levels[cap].l * 192 / 10, high * 100 / all, changes);
+			high = all = 0;
 		}
-		delay_for_interval(250, NSEC_PER_MSEC);
+		delay_for_interval(8, NSEC_PER_MSEC);
 	}
 }
 
 static void
 a72_raise(void)
 {
+	unsigned most;
 	uint32_t L = 0, uv, target, v, channel;
 	vm_offset_t core, in, out, pll, rcg;
 	static const uint8_t div[] = { 7, 5, 3, 2, 1 };        /* over 4, 3, 2, 1.5, 1 */
@@ -900,11 +986,14 @@ a72_raise(void)
 	if (!hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) || !PE_parse_boot_argn("a72", &L, sizeof(L)) || L == 0) {
 		return;
 	}
-	if (L < 50 || L > 94) {
-		tell("a72: %u is no L of their PLL (50 to 94)\n", L);
+	if (L < 72 || L > 94) {
+		tell("a72: %u is no L of their PLL (72 to 94)\n", L);
 		return;
 	}
-	uv = L <= 72 ? 1050000 : 1150000;     /* (Samsung's kernel has 1.135 V at 1804.8 MHz, read on this tablet) */
+	for (most = 1; most + 1 < A72_LEVELS && a72_levels[most + 1].l <= L; most++) {
+	}
+	L = a72_levels[1].l;            /* (the governor goes on from there) */
+	uv = a72_levels[1].mv * 1000;
 	target = FTS_STEPS(uv);
 	core = ml_io_map(A72_SPMI_CORE, 0x1000);
 	pll = ml_io_map(A72_PLL, 0x1000);
@@ -931,10 +1020,6 @@ a72_raise(void)
 		tell("a72: their supply is at step %#x, not at the 1.0 V the firmware starts them with: left alone\n", v);
 		return;
 	}
-	/* forced PWM (0x1745): a buck that skips pulses is late when four cores wake */
-	a72_wr(out + 0x10, 0x80);
-	a72_wr(out, 0x45 << 4);
-	(void)a72_poll(out + 0x08, 1, 1, 10000);
 	while (v < target) {
 		v = MIN(v + 5, target);
 		a72_wr(out + 0x10, v);
@@ -975,7 +1060,10 @@ a72_raise(void)
 		thread_t thread;
 
 		a72_mux = rcg;
-		if (kernel_thread_start(a72_guard, NULL, &thread) == KERN_SUCCESS) {
+		a72_out = out;
+		a72_pll = pll;
+		a72_step = target;
+		if (kernel_thread_start(a72_guard, (void *)(uintptr_t)most, &thread) == KERN_SUCCESS) {
 			thread_deallocate(thread);
 		}
 	}
