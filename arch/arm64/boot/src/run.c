@@ -222,6 +222,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	int torch_requested = 0;
 	/* "cam=5" there too: the phone's wide camera is Darwin's (bsd/dev/board/camera.c) */
 	int camera_requested = 0;
+	/* "wifi_sdio=N" there too: the Tab S2's radio is the kernel's (drivers/board/sdio.c), whose address "wifi_mac=" gives */
+	int radio_requested = 0;
+	uint8_t radio_mac[6] = { 0 };
 	int ephemeral_requested = 0;
 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
 	gamut_p3 = 0;
@@ -241,6 +244,20 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		    (c[9] == 0 || c[9] == ' ');
 		torch_requested |= starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9';
 		camera_requested |= starts_with(c, "cam=5") && (c == pi.cmdline || c[-1] == ' ') && (c[5] == 0 || c[5] == ' ');
+		radio_requested |= starts_with(c, "wifi_sdio=") && (c == pi.cmdline || c[-1] == ' ') && c[10] >= '1' && c[10] <= '9';
+		if (starts_with(c, "wifi_mac=") && (c == pi.cmdline || c[-1] == ' ')) {
+			const char *h = c + 9;
+			for (int n = 0; n < 12 && *h; h++) {
+				int v = *h >= '0' && *h <= '9' ? *h - '0' : *h >= 'a' && *h <= 'f' ? *h - 'a' + 10 : -1;
+				if (v < 0 && *h != ':') {
+					break;
+				}
+				if (v >= 0) {
+					radio_mac[n / 2] = (uint8_t)(radio_mac[n / 2] << 4 | v);
+					n++;
+				}
+			}
+		}
 		gamut_p3 |= starts_with(c, "gamut=p3") && (c == pi.cmdline || c[-1] == ' ');
 		if (starts_with(c, "ufs=") && (c == pi.cmdline || c[-1] == ' ') && c[4] >= '1' && c[4] <= '2' &&
 		    (c[5] == 0 || c[5] == ' ')) {
@@ -748,6 +765,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * rear-facing-camera, by which SpringBoard shows Camera.app): the iPhone's ISP node, of its
 	 * properties only the camera at the back. Neither a compatible nor a device_type: no driver matches it.
 	 */
+	/* launchd starts wifid only where there is a node "wlan" (_LimitLoadToDeviceTree), and MobileGestalt reads the address there */
+	if (radio_requested) {
+		dt_begin(&w, "wlan");
+		dt_prop(&w, "local-mac-address", radio_mac, sizeof(radio_mac));
+		dt_end(&w);
+	}
 	if (camera_requested) {
 		dt_begin(&w, "isp");
 		dt_prop_u32(&w, "camera-rear", 1);

@@ -70,7 +70,15 @@ class IONetworkInterface : public IOService
 
 OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
 
-class HakiosWLAN : public IONetworkInterface
+/* (iOS 15's wifid waits for a service of this class, IO80211Family's; 16.5's goes by the property IO80211InterfaceRole) */
+class IO80211Interface : public IONetworkInterface
+{
+	OSDeclareDefaultStructors(IO80211Interface);
+};
+
+OSDefineMetaClassAndStructors(IO80211Interface, IONetworkInterface);
+
+class HakiosWLAN : public IO80211Interface
 {
 	OSDeclareDefaultStructors(HakiosWLAN);
 
@@ -79,7 +87,7 @@ public:
 	    IOUserClient ** handler) APPLE_KEXT_OVERRIDE;
 };
 
-OSDefineMetaClassAndStructors(HakiosWLAN, IONetworkInterface);
+OSDefineMetaClassAndStructors(HakiosWLAN, IO80211Interface);
 
 /* There is none (see the top); that somebody asked shows that the service was found. */
 IOReturn
