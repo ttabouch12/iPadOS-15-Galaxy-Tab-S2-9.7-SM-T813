@@ -235,10 +235,126 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 /* when a finger last touched the screen, in absolute time */
 uint64_t hakios_touch_last;
 
+/*
+ * A finger's way, one place a refresh. The panel's reports come at a rate of their own: told as they came, a refresh now and then found
+ * none and the next one two, and what followed the finger stood still and then jumped (the user's video of 22.12.2026: 0, -49, 0, -16
+ * pixels from frame to frame under the finger, and a clean 60 a second once it had let go). So a move is kept, and at each refresh
+ * told (MiniIOMobileFramebuffer.cpp) the finger is said to be where it was RESAMPLE_BACK_US ago: between the last two reports, or a
+ * little ahead of the last (as Android's InputTransport.cpp does it). Nothing is held back while no refresh is told. Boot-arg
+ * touch_even=0: as they come.
+ */
+#define RESAMPLE_BACK_US        5000
+#define RESAMPLE_AHEAD_US       8000
+static struct way {
+	bool down, fresh;
+	uint32_t x[2], y[2], said_x, said_y;    /* 0: the report before the last, 1: the last */
+	uint64_t at[2];
+} way[10];
+static LCK_MTX_DECLARE(way_lock, &touch_lck_grp);
+static uint64_t way_refresh;                    /* when a refresh was told last */
+static uint32_t way_even = ~0u;
+
+static uint64_t
+way_us(uint64_t later, uint64_t earlier)
+{
+	uint64_t ns;
+
+	if (later <= earlier) {
+		return 0;
+	}
+	absolutetime_to_nanoseconds(later - earlier, &ns);
+	return ns / 1000;
+}
+
+void hakios_touch_refresh(void);
+
+void
+hakios_touch_refresh(void)
+{
+	const uint64_t now = mach_absolute_time();
+
+	way_refresh = now;
+	if (way_us(now, hakios_touch_last) > 200000) {
+		return;
+	}
+	lck_mtx_lock(&way_lock);
+	for (unsigned i = 0; i < 10; i++) {
+		struct way *w = &way[i];
+		int64_t x, y, span, into;
+
+		if (!w->down || !w->fresh) {
+			continue;
+		}
+		span = (int64_t)way_us(w->at[1], w->at[0]);
+		into = span + (int64_t)way_us(now, w->at[1]) - RESAMPLE_BACK_US;
+		x = w->x[1];
+		y = w->y[1];
+		if (span >= 2000 && span <= 40000) {
+			/* (ahead of the last report by half the time between two at the most) */
+			into = MIN(into, span + MIN(span / 2, RESAMPLE_AHEAD_US));
+			into = MAX(into, 0);
+			x = (int64_t)w->x[0] + ((int64_t)w->x[1] - (int64_t)w->x[0]) * into / span;
+			y = (int64_t)w->y[0] + ((int64_t)w->y[1] - (int64_t)w->y[0]) * into / span;
+			x = x < 0 ? 0 : x > 65535 ? 65535 : x;
+			y = y < 0 ? 0 : y > 65535 ? 65535 : y;
+		}
+		if (way_us(now, w->at[1]) > 34000) {
+			x = w->x[1];                    /* it stands still: where it is */
+			y = w->y[1];
+			w->fresh = false;
+		}
+		if (x != w->said_x || y != w->said_y) {
+			w->said_x = (uint32_t)x;
+			w->said_y = (uint32_t)y;
+			touch_post(HAKIOS_TOUCH_MOVE, i, (uint32_t)x, (uint32_t)y, true);
+		}
+	}
+	lck_mtx_unlock(&way_lock);
+}
+
 void
 hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 {
-	hakios_touch_last = mach_absolute_time();
+	const uint64_t now = mach_absolute_time();
+
+	hakios_touch_last = now;
+	if (way_even == ~0u) {
+		way_even = 1;
+		PE_parse_boot_argn("touch_even", &way_even, sizeof(way_even));
+	}
+	if (way_even && finger < 10 && (type == HAKIOS_TOUCH_DOWN || type == HAKIOS_TOUCH_MOVE || type == HAKIOS_TOUCH_UP)) {
+		struct way *w = &way[finger];
+
+		lck_mtx_lock(&way_lock);
+		if (type == HAKIOS_TOUCH_DOWN) {
+			w->x[0] = w->x[1] = w->said_x = x;
+			w->y[0] = w->y[1] = w->said_y = y;
+			w->at[0] = w->at[1] = now;
+			w->down = true;
+			w->fresh = false;
+		} else if (type == HAKIOS_TOUCH_MOVE && w->down) {
+			w->x[0] = w->x[1];
+			w->y[0] = w->y[1];
+			w->at[0] = w->at[1];
+			w->x[1] = x;
+			w->y[1] = y;
+			w->at[1] = now;
+			w->fresh = true;
+			if (way_us(now, way_refresh) < 25000) {
+				lck_mtx_unlock(&way_lock);
+				hakios_refresh_wake();
+				hakios_cpufreq_hint();
+				return;                 /* (the next refresh says it) */
+			}
+			w->said_x = x;
+			w->said_y = y;
+		} else {
+			w->down = false;
+		}
+		touch_post(type, finger, x, y, true);
+		lck_mtx_unlock(&way_lock);
+		return;
+	}
 	touch_post(type, finger, x, y, true);
 }
 

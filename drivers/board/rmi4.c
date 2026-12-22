@@ -332,7 +332,15 @@ rmi4_thread(__unused void *parameter, __unused wait_result_t result)
 			power_off();
 		}
 		done();
-		wait_ms(POLL_MS);
+		{
+			/* (often while a finger is there: when a report came is what its place in the next frame is worked out from) */
+			bool touched = false;
+
+			for (uint32_t id = 0; id < fingers; id++) {
+				touched |= contact[id].down;
+			}
+			wait_ms(touched ? 2 : POLL_MS);
+		}
 	}
 	thread_terminate(current_thread());
 }

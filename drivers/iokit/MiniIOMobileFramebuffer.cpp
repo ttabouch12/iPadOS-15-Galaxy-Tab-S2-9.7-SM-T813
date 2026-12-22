@@ -350,6 +350,7 @@ extern "C" void loader_screen_shown(uint64_t phys);
 extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);
 extern "C" void hakios_mmio_watch(const char * name, uint32_t phys);
 extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" */
+extern "C" void hakios_touch_refresh(void);     /* board/input.c */
 /* (refreshRest()) */
 static volatile uint32_t gFramesShown;
 static volatile bool gRefreshRests;
@@ -3658,6 +3659,9 @@ IOMobileFramebufferUserClient::vsync(void)
 		args[5] = fVSyncCount >> 32;
 		send = true;
 		armVSync();
+		if (hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976)) {
+			hakios_touch_refresh();         /* (the fingers' places first: drivers/board/input.c) */
+		}
 		/*
 		 * sent with the lock held: registerNotificationPort() swaps the port under it and lets the old one go after, and
 		 * a send after the lock was let go could be to a port freed meanwhile. (The send drops rather than waits: it does
