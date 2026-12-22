@@ -571,6 +571,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u64(&w, "unique-chip-id", unit.ecid);
 	dt_prop_u32(&w, "chip-id", 0x8015);
 	dt_prop_u32(&w, "board-id", 0x06);
+	if (radio_requested && (radio_mac[0] | radio_mac[1] | radio_mac[2]) != 0) {
+		/* (the tablet's own: Samsung gives Bluetooth the address before Wi-Fi's) */
+		memcpy(unit.wifi_address, radio_mac, sizeof(unit.wifi_address));
+		memcpy(unit.bluetooth_address, radio_mac, sizeof(unit.bluetooth_address));
+		unit.bluetooth_address[5]--;
+	}
 	dt_prop(&w, "mac-address-wifi0", unit.wifi_address, sizeof(unit.wifi_address));
 	dt_prop(&w, "mac-address-bluetooth0", unit.bluetooth_address, sizeof(unit.bluetooth_address));
 	dt_prop(&w, "boot-manifest-hash", unit.manifest_hash, sizeof(unit.manifest_hash));
