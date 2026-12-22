@@ -8,6 +8,7 @@
  */
 #include <kern/clock.h>
 #include <kern/cpu_data.h>
+#include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>
@@ -411,6 +412,265 @@ hfi_open(void)
 	return true;
 }
 
+/*
+ * Step 3 (boot-arg venus_test=1): a film decoded. fw/venus-test.vec: "VEC1", width, height, frames, the FNV-1a of each frame's
+ * NV12 as a reference decoder gives it, the access units' lengths, the access units (H.264, main profile). What comes out of
+ * the video core must be the same to the bit. Buffers in the hole XNU leaves alone (0x90000000 up, RAM of Android's).
+ */
+#define FILM_PLACE              0x90000000u
+#define FILM_PLACE_SIZE         0x08000000u
+#define SID                     0x1001u
+#define IN_BUFFERS              4u
+#define IN_SIZE                 0x100000u
+
+static uint32_t msg[256];
+
+/* the next message in MS milliseconds: its words, 0 for none */
+static uint32_t
+hfi_next(unsigned ms)
+{
+	for (unsigned i = 0; i < ms * 5; i++) {
+		uint32_t status = rd(vidc + VIDC_WRAPPER + 0x0c), n;
+
+		if (status != 0) {
+			wr(vidc + VIDC_CPU_CS + 0x1c, 1);
+			wr(vidc + VIDC_WRAPPER + 0x14, status);
+		}
+		while ((n = hfi_receive(2, msg, 255)) != 0) {
+			msg[n] = 0;
+			say("venus: debug: %.200s\n", n > 4 ? (const char *)&msg[4] : "(short)");
+		}
+		if ((n = hfi_receive(1, msg, 255)) != 0) {
+			msg[n] = 0;
+			return n;
+		}
+		delay_for_interval(200, NSEC_PER_USEC);
+	}
+	return 0;
+}
+
+/* ... of TYPE, whatever else comes said */
+static bool
+hfi_expect(uint32_t type, const char *what)
+{
+	for (unsigned i = 0; i < 20 && hfi_next(1000) != 0; i++) {
+		if (msg[1] == type) {
+			if (msg[0] >= 16 && type != 0x221009 && msg[3] != 0) {
+				say("venus: %s: error %#x\n", what, msg[3]);
+				return false;
+			}
+			return true;
+		}
+		say("venus: (%s) message %#x: %#x %#x %#x %#x\n", what, msg[1], msg[2], msg[3], msg[4], msg[5]);
+	}
+	say("venus: %s: NO ANSWER\n", what);
+	return false;
+}
+
+static void
+property(uint32_t type, uint32_t a, uint32_t b, uint32_t c, unsigned words)
+{
+	const uint32_t p[] = { 20 + 4 * words, 0x11001, SID, 1, type, a, b, c };
+
+	hfi_send(p);
+}
+
+static uint32_t film_next;
+
+/* BYTES of the place, 1 MB apart or 4 KB for the small: where */
+static uint32_t
+film_take(uint32_t bytes)
+{
+	uint32_t at = film_next;
+
+	film_next += (bytes + 0xffff) & ~0xffffu;
+	return film_next > FILM_PLACE + FILM_PLACE_SIZE ? 0 : at;
+}
+
+static void
+decode_test(__unused void *parameter, __unused wait_result_t w)
+{
+	uint64_t size = 0, began, each[8] = { 0 };
+	const uint8_t *file = hakios_image_file("fw", "venus-test.vec", &size, NULL), *unit;
+	const uint32_t *head = (const uint32_t *)(uintptr_t)file, *want, *lengths;
+	uint32_t width, height, frames, stride, rows, in_count = 0, out_count = 0, out_size = 0, in[IN_BUFFERS], out[24], sent = 0, got = 0, good = 0;
+	uint32_t busy = 0, first_bad = ~0u;
+	vm_offset_t place;
+
+	if (file == NULL || size < 16 || head[0] != 0x31434556) {
+		say("venus: fw/venus-test.vec: not there\n");
+		return;
+	}
+	width = head[1]; height = head[2]; frames = head[3];
+	want = head + 4; lengths = want + frames;
+	unit = (const uint8_t *)(lengths + frames);
+	stride = (width + 127) & ~127u;
+	rows = (height + 31) & ~31u;
+	if ((place = ml_io_map(FILM_PLACE, FILM_PLACE_SIZE)) == 0) {
+		say("venus: the film's place is not mapped\n");
+		return;
+	}
+	film_next = FILM_PLACE;
+
+	{ const uint32_t p[] = { 20, 0x10007, SID, 2, 2 }; hfi_send(p); }       /* a session: a decoder, H.264 */
+	if (!hfi_expect(0x20006, "the session")) {
+		return;
+	}
+	property(0x1001, 1, width, height, 3);                  /* FRAME_SIZE: in, out */
+	property(0x1001, 2, width, height, 3);
+	property(0x1003, 2, 2, 0, 2);                           /* UNCOMPRESSED_FORMAT_SELECT: out, NV12 */
+	for (int round = 0; round < 2; round++) {
+		const uint32_t ask[] = { 20, 0x211009, SID, 1, 0x202001 };      /* BUFFER_REQUIREMENTS */
+
+		hfi_send(ask);
+		if (!hfi_expect(0x221009, "the buffers it wants")) {
+			return;
+		}
+		for (uint32_t o = 5; o + 8 <= msg[0] / 4; o += 8) {
+			const uint32_t type = msg[o], bytes = msg[o + 1], least = msg[o + 4], actual = msg[o + 5];
+
+			if (round == 0) {
+				if (type == 1) {
+					in_count = least > IN_BUFFERS ? least : IN_BUFFERS;
+				} else if (type == 2) {
+					out_count = least + 2;
+				}
+				continue;
+			}
+			say("venus: buffers of type %#x: %u of %#x bytes (at least %u)\n", type, actual, bytes, least);
+			if (type == 2) {
+				out_size = bytes;
+			}
+			if (bytes != 0 && (type == 4 || type == 5 || type >= 0x1000001)) {
+				for (uint32_t i = 0; i < (actual ? actual : 1); i++) {
+					const uint32_t p[] = { 36, 0x11002, SID, type, bytes, 0, bytes, 1, film_take(bytes) };
+
+					if (p[8] != 0) {
+						hfi_send(p);
+					}
+				}
+			}
+		}
+		if (round == 0) {
+			if (in_count > IN_BUFFERS || out_count == 0 || out_count > 24) {
+				say("venus: %u in, %u out: more than this test has\n", in_count, out_count);
+				return;
+			}
+			property(0x201001, 1, in_count, 0, 2);          /* BUFFER_COUNT_ACTUAL */
+			property(0x201001, 2, out_count, 0, 2);
+		}
+	}
+	for (uint32_t i = 0; i < IN_BUFFERS; i++) {
+		in[i] = film_take(IN_SIZE);
+	}
+	for (uint32_t i = 0; i < out_count; i++) {
+		out[i] = film_take(out_size);
+		const uint32_t p[] = { 40, 0x11002, SID, 2, out_size, 0, out_size, 1, out[i], 0 };
+
+		if (out[i] == 0) {
+			say("venus: the film's place is too small\n");
+			return;
+		}
+		hfi_send(p);
+	}
+	{ const uint32_t p[] = { 12, 0x211001, SID }; hfi_send(p); }
+	if (!hfi_expect(0x221001, "its resources loaded")) {
+		return;
+	}
+	{ const uint32_t p[] = { 12, 0x211002, SID }; hfi_send(p); }
+	if (!hfi_expect(0x221002, "the start")) {
+		return;
+	}
+	say("venus: decoding %ux%u, %u frames: %u buffers in, %u out of %#x bytes\n", width, height, frames, IN_BUFFERS, out_count, out_size);
+	for (uint32_t i = 0; i < out_count; i++) {
+		const uint32_t p[] = { 44, 0x211005, SID, 0, 0, out_size, 0, i, out[i], 0, 0 };
+
+		hfi_send(p);
+	}
+	began = mach_absolute_time();
+	while (got < frames) {
+		while (sent < frames && busy != (1u << IN_BUFFERS) - 1) {
+			unsigned i = (unsigned)__builtin_ctz(~busy);
+			uint32_t length = lengths[sent];
+
+			for (uint32_t at = 0; at < length; at += 4) {
+				uint32_t word = 0;
+
+				memcpy(&word, unit + at, length - at < 4 ? length - at : 4);
+				wr(place + (in[i] - FILM_PLACE) + at, word);
+			}
+			unit += length;
+			const uint32_t p[] = { 60, 0x211004, SID, 0, sent * 33333, sent + 1 == frames ? 1u : 0u, 0, 0, 0, IN_SIZE, length, i, in[i], 0, 0 };
+
+			__builtin_arm_dsb(0xf);
+			hfi_send(p);
+			busy |= 1u << i;
+			sent++;
+		}
+		if (hfi_next(2000) == 0) {
+			say("venus: nothing for 2 s: %u in, %u out of %u\n", sent, got, frames);
+			break;
+		}
+		if (msg[1] == 0x221007) {                       /* an input buffer is done with */
+			if (msg[6] < IN_BUFFERS) {
+				busy &= ~(1u << msg[6]);
+			}
+			if (msg[3] != 0) {
+				say("venus: input %u: error %#x\n", msg[6], msg[3]);
+			}
+		} else if (msg[1] == 0x221008) {                /* a picture */
+			uint32_t tag = msg[21], h = 2166136261u;
+
+			if (msg[13] == 0 || tag >= out_count) {
+				if (msg[8] & 1) {
+					break;                  /* (the end) */
+				}
+				continue;
+			}
+			if (got < 8) {
+				each[got] = mach_absolute_time() - began;
+			}
+			if (got < 2) {
+				say("venus: picture %u: %ux%u, error %#x, flags %#x, %#x bytes at +%#x, buffer %u\n", got, msg[15], msg[16], msg[5], msg[8],
+				    msg[13], msg[14], tag);
+			}
+			for (uint32_t y = 0; y < height * 3 / 2; y++) {
+				vm_offset_t line = place + (out[tag] - FILM_PLACE) + (uint64_t)stride * (y < height ? y : rows + y - height);
+
+				for (uint32_t x = 0; x < width; x += 4) {
+					h = (h ^ rd(line + x)) * 16777619u;
+				}
+			}
+			if (h == want[got]) {
+				good++;
+			} else if (first_bad == ~0u) {
+				first_bad = got;
+				say("venus: picture %u differs: %#x, wanted %#x\n", got, h, want[got]);
+			}
+			got++;
+			const uint32_t p[] = { 44, 0x211005, SID, 0, 0, out_size, 0, tag, out[tag], 0, 0 };
+
+			hfi_send(p);
+		} else if (msg[1] == 0x21001) {
+			say("venus: event %#x: %#x %#x %#x %#x\n", msg[3], msg[4], msg[5], msg[6], msg[7]);
+			if (msg[3] == 1 || msg[3] == 2) {
+				break;
+			}
+		} else {
+			say("venus: message %#x: %#x %#x\n", msg[1], msg[2], msg[3]);
+		}
+	}
+	{
+		uint64_t ns, first, eighth;
+
+		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+		absolutetime_to_nanoseconds(each[0], &first);
+		absolutetime_to_nanoseconds(each[7], &eighth);
+		say("venus: FILM: %u of %u pictures out, %u THE SAME TO THE BIT as the reference; %llu ms with the checking (first after %llu us, "
+		    "eighth after %llu us)\n", got, frames, good, ns / 1000000, first / 1000, eighth / 1000);
+	}
+}
+
 void
 hakios_venus_boot(void)
 {
@@ -486,7 +746,13 @@ hakios_venus_boot(void)
 		    rd(gcc + 0x16024));
 		if (venus_try(header, size, count, lowest, ways[w].place, ways[w].size != 0 ? ways[w].size : (uint32_t)(highest - lowest))) {
 			say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE (%s)\n", ways[w].what);
-			(void)hfi_open();
+			uint32_t film = 0;
+			thread_t thread;
+
+			if (hfi_open() && PE_parse_boot_argn("venus_test", &film, sizeof(film)) && film != 0 &&
+			    kernel_thread_start(decode_test, NULL, &thread) == KERN_SUCCESS) {
+				thread_deallocate(thread);
+			}
 			return;
 		}
 	}

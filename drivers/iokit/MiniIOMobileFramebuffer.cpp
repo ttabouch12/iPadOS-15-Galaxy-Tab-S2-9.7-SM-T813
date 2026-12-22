@@ -1381,6 +1381,29 @@ IOMobileFramebuffer::pipeUnscaled(void)
 }
 
 /*
+ * The Tab S2: is the address given last what BOTH halves' pipes fetch now? Only then is the buffer shown before it free. (The
+ * flush bit alone says nothing here: the address waits in the refresher's mailbox, the bit is clear all along, and the
+ * buffer on the panel was drawn into again at once: torn pictures, 21-22.12.)
+ */
+static bool
+t813Taken(volatile uint32_t * ctl)
+{
+	const uint32_t a = gT813Pipe1[T813_CURRENT], b = gT813Pipe2[T813_CURRENT];
+	const bool latched = gT813Mail != NULL ? *gT813Mail == 0 : (ctl[CTL_FLUSH / 4] & (1u << 3)) == 0;
+	const bool taken = latched && a == gT813Wanted && b == gT813Wanted;
+
+	if (gT813Said < 16 && latched) {
+		gT813Said++;
+		IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): wanted %#x, the pipes fetch %#x and %#x (SRC0 %#x %#x, flush %#x %#x)\n",
+		    gT813Wanted, a, b, gT813Pipe1[SSPP_SRC0_ADDR / 4], gT813Pipe2[SSPP_SRC0_ADDR / 4], ctl[CTL_FLUSH / 4],
+		    ctl[(0x200 + CTL_FLUSH) / 4]);
+	}
+	gT813Apart += latched && a != b;
+	gT813Late += latched && !taken;
+	return taken;
+}
+
+/*
  * The frame flushed last taken by the panel: waited for until the flush's bit clears (the hardware clears it as the new
  * address takes, at a refresh), then what was on the panel before it leaves it -- a surface of the window server's let
  * go (its shownReading down: the GPU may draw into it again). One flip is outstanding at most, so the next frame can go
@@ -1397,7 +1420,7 @@ IOMobileFramebuffer::pollFlipSettle(void)
 	IOLockLock(fFlipLock);
 	if (fPending != FLIP_NONE || fPendingSurface != NULL) {
 		hakios_mmio_watch("ctl0 CTL_FLUSH (pollFlipSettle)", fCtlPhys + CTL_FLUSH);
-		const bool taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
+		const bool taken = gT813 ? t813Taken(fCtlRegs) : (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
 		hakios_mmio_watch(NULL, 0);
 		if (taken) {
 			if (fFrontSurface != NULL) {
@@ -1435,23 +1458,7 @@ IOMobileFramebuffer::flipSettle(void)
 
 		for (uint32_t waited = 0; waited < 250 && !taken; waited++) {          /* (25 ms: three refreshes) */
 			hakios_mmio_watch("ctl0 CTL_FLUSH (flipSettle)", fCtlPhys + CTL_FLUSH);
-			taken = gT813Mail != NULL ? *gT813Mail == 0 : (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
-			if (gT813 && taken) {
-				/* both halves' pipes fetch it: only then is the frame before it nobody's */
-				const uint32_t a = gT813Pipe1[T813_CURRENT], b = gT813Pipe2[T813_CURRENT];
-
-				if (gT813Said < 12) {
-					gT813Said++;
-					IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): wanted %#x, the pipes fetch %#x and %#x (SRC0 %#x %#x, "
-					    "flush %#x %#x) after %u asks\n", gT813Wanted, a, b, gT813Pipe1[SSPP_SRC0_ADDR / 4],
-					    gT813Pipe2[SSPP_SRC0_ADDR / 4], fCtlRegs[CTL_FLUSH / 4], fCtlRegs[(0x200 + CTL_FLUSH) / 4], waited);
-				}
-				gT813Apart += a != b;
-				if (a != gT813Wanted || b != gT813Wanted) {
-					gT813Late++;
-					taken = false;
-				}
-			}
+			taken = gT813 ? t813Taken(fCtlRegs) : (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
 			hakios_mmio_watch(NULL, 0);
 			if (!taken) {
 				delay_for_interval(100, NSEC_PER_USEC);
