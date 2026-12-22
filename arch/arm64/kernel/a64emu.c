@@ -274,3 +274,87 @@ hakios_a64emu(arm_context_t *context)
 	}
 	return true;
 }
+
+/*
+ * A program's own cache instructions on the Cortex-A53 and A72 (HAKIOS_GIC_V2: SCTLR_EL1.UCI is clear and they are trapped). Apple's
+ * cores fetch instructions through the data side: iOS's sys_icache_invalidate() is "ic ivau" alone, with no "dc cvau" before it. Here
+ * the instruction side then reads what memory held before: every page of Safari's JavaScript compiler began with zeros, and its
+ * WebContent process ended by SIGILL. So the line is cleaned and then invalidated. By its address in the physical map: no fault is
+ * possible there, the data caches and the A72's instruction cache go by physical addresses, and the A53's (32 KB, two ways) has no
+ * index bits above a page of 16 KB. The loop in sys_icache_invalidate() is known by its three instructions and done in one go.
+ */
+bool hakios_user_cache(arm_saved_state_t *state, uint64_t esr);
+
+bool
+hakios_user_cache(arm_saved_state_t *state, uint64_t esr)
+{
+	const uint32_t iss = (uint32_t)esr & 0x1ffffff;
+	const unsigned op0 = iss >> 20 & 3, op2 = iss >> 17 & 7, op1 = iss >> 14 & 7, crn = iss >> 10 & 15, rt = iss >> 5 & 31, crm = iss >> 1 & 15;
+	const uint64_t pc = get_saved_state_pc(state);
+	uint64_t va, lines = 1, page = ~0ull, frame = 0;
+	uint32_t next[3] = { 0 };
+	bool loop = false;
+
+	if (op0 != 1 || op1 != 3 || crn != 7 || op2 != 1 || (iss & 1) != 0 || (crm != 5 && crm != 10 && crm != 11 && crm != 14)) {
+		return false;
+	}
+	va = rt == 31 ? 0 : get_saved_state_reg(state, rt);
+	if (crm == 5 && rt == 9 && copyin((user_addr_t)pc + 4, next, sizeof(next)) == 0 && next[0] == 0x91010129 && next[1] == 0xb100054a &&
+	    next[2] == 0x54ffffa1) {
+		lines = 0 - get_saved_state_reg(state, 10);     /* (x10 counts up to 0) */
+		if (lines == 0 || lines > (256ull << 20) / 64) {
+			lines = 1;
+		} else {
+			loop = true;
+		}
+	}
+	for (uint64_t i = 0; i < lines; i++, va += 64) {
+		if ((va & ~PAGE_MASK_64) != page) {
+			ppnum_t pn = pmap_find_phys(current_map()->pmap, va);
+
+			page = va & ~PAGE_MASK_64;
+			frame = pn != 0 && pmap_valid_page(pn) ? phystokv(ptoa_64(pn)) : 0;
+			__asm__ volatile ("dsb ish");
+		}
+		if (frame == 0) {
+			continue;                       /* (nothing there: nothing to clean) */
+		}
+		const uint64_t at = frame + (va & PAGE_MASK_64);
+
+		if (crm == 5) {
+			__asm__ volatile ("dc cvau, %0" :: "r"(at));
+		} else {
+			__asm__ volatile ("dc civac, %0" :: "r"(at));
+		}
+	}
+	__asm__ volatile ("dsb ish");
+	if (crm == 5) {
+		/* (all of both kinds of core at once: cheaper than a line at a time for what a compiler writes, and no alias is left) */
+		if (lines > 256) {
+			__asm__ volatile ("ic ialluis");
+		} else {
+			va -= lines * 64;
+			page = ~0ull;
+			for (uint64_t i = 0; i < lines; i++, va += 64) {
+				if ((va & ~PAGE_MASK_64) != page) {
+					ppnum_t pn = pmap_find_phys(current_map()->pmap, va);
+
+					page = va & ~PAGE_MASK_64;
+					frame = pn != 0 && pmap_valid_page(pn) ? phystokv(ptoa_64(pn)) : 0;
+				}
+				if (frame != 0) {
+					__asm__ volatile ("ic ivau, %0" :: "r"(frame + (va & PAGE_MASK_64)));
+				}
+			}
+		}
+		__asm__ volatile ("dsb ish; isb");
+	}
+	if (loop) {
+		set_saved_state_reg(state, 9, get_saved_state_reg(state, 9) + lines * 64);
+		set_saved_state_reg(state, 10, 0);
+		set_saved_state_pc(state, pc + 16);
+	} else {
+		set_saved_state_pc(state, pc + 4);
+	}
+	return true;
+}
