@@ -29,6 +29,7 @@
 #include <pexpert/pexpert.h>
 
 #include "kernel.h"
+#include "log.h"
 
 #define TOUCH_QUEUE     512             /* records; a power of two */
 
