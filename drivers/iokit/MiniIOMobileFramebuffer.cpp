@@ -350,6 +350,11 @@ extern "C" void loader_screen_shown(uint64_t phys);
 extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);
 extern "C" void hakios_mmio_watch(const char * name, uint32_t phys);
 extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" */
+/* (refreshRest()) */
+static volatile uint32_t gFramesShown;
+static volatile bool gRefreshRests;
+static volatile uint64_t gRefreshTouched;
+static thread_call_t volatile gRefreshCall;
 #define CTL_INTF_FLUSH          0x110
 #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
 class IOMobileFramebuffer;
@@ -3516,10 +3521,6 @@ IOMobileFramebufferUserClient::vsyncFired(thread_call_param_t self, thread_call_
 #define REST_FRAMES             21
 extern "C" volatile uint32_t hakios_soc_hot;
 extern "C" void hakios_refresh_wake(void);
-static volatile uint32_t gFramesShown;
-static volatile bool gRefreshRests;
-static volatile uint64_t gRefreshTouched;
-static thread_call_t volatile gRefreshCall;
 
 void
 hakios_refresh_wake(void)
