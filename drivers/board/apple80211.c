@@ -47,6 +47,7 @@
 #include <sys/systm.h>
 
 #include "log.h"
+#define printf hakios_say         /* (the Tab S2 has only the loader's log) */
 
 #define SIOCSA80211             0x802869c8u     /* _IOW('i', 200, struct apple80211req) */
 #define SIOCGA80211             0xc02869c9u     /* _IOWR('i', 201, struct apple80211req) */
