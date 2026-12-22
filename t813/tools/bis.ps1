@@ -1,0 +1,3 @@
+while(-not (Select-String -Path D:\ios-port\logs\tests\run78.out -Pattern 'full log|Did not ret' -Quiet)){Start-Sleep 2}
+foreach($v in 'B','A','C'){ Start-Sleep 8; copy "D:\ios-port\artifacts\gl.$v.img" D:\ios-port\artifacts\gl.img -Force; & D:\ios-port\shim\tests.ps1 69 *> "D:\ios-port\logs\tests\run69$v.out"; copy D:\ios-port\artifacts\gl.cur.img D:\ios-port\artifacts\gl.img -Force }
+'done' > D:\ios-port\logs\tests\bis.done

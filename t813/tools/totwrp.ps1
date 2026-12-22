@@ -1,0 +1,1 @@
+$u=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::ASCII.GetBytes("HAKIOS-TWRP"); 1..3 | % { [void]$u.Send($b,$b.Length,"192.168.7.2",7777); Start-Sleep -m 200 }; "asked: the tablet goes back into TWRP"

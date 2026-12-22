@@ -1,103 +1,72 @@
-# HakiOS kernel
+# iPadOS 15.8.8 on the Samsung Galaxy Tab S2 9.7 (SM-T813)
 
-Apple's XNU kernel (`xnu-12377.121.6`, Darwin 26 and 27) made to boot on Qualcomm phones and in QEMU.
-On top of Apple's release there is a loader, drivers, and replacements for Apple's closed parts.
+iPadOS 15.8.8 (19H422, the iPad Air 2 build) running natively on a Galaxy Tab S2 9.7 Wi-Fi: Snapdragon 652 (MSM8976), Adreno 510,
+3 GB of RAM. It is not an emulator: Apple's open-source XNU kernel boots on the tablet, with drivers written for its hardware.
 
-No Apple files are in this repository: no firmware, no IPSW, no system images, no screenshots. You make them on
-your own machine from files you have.
+**Work in progress. It is not ready for daily use.** The last commit is built but has never run on the tablet.
 
-Documentation in Simplified Chinese: [中文](Documentation/README.md#中文).
+| Home screen | Second page | App Library | Settings |
+|---|---|---|---|
+| ![Home screen](t813/screenshots/home.png) | ![Second page](t813/screenshots/home-page-2.png) | ![App Library](t813/screenshots/app-library.png) | ![Settings](t813/screenshots/settings.png) |
 
-## Status
+Taken on the tablet on 22 December 2026, read from the panel's own buffer over USB. The network name is covered. The white square is a known
+fault, see below.
 
-| What | State |
-| --- | --- |
-| Darwin 27.2 (24B119) | Home screen on a Snapdragon 780G phone, booted from RAM, drawn in software (`gpu=0`). Lock screen in QEMU. |
-| Darwin 26.6.2 (23G90) | Home screen on the same phone, first on 31 October 2026. |
-| Written, not yet seen on a phone | Bluetooth (`bt=2`), the kernel's own UFS driver (`phone_perf`), one image for a phone. Covered by the host tests and, where possible, by QEMU. |
-| Not working | What Darwin draws with the GPU (app icons, Liquid Glass) while the GPU is off. |
+This is a port on top of [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel), which makes XNU boot on Qualcomm phones. Its own README is
+kept as [README.hakios.md](README.hakios.md). The work for this tablet is the commits after `af2c289`.
 
-"Seen on a phone", "runs in QEMU" and "passes the host tests" are three different things here.
+## No Apple or Samsung files here
 
-More: [booting Darwin](Documentation/darwin26-boot.md), [drivers](Documentation/drivers.md),
-[images](Documentation/images.md), [Metal and glass](Documentation/metal-glass.md).
+There is no IPSW, system image, firmware or ready-made boot image in this repository, and none will be added. You need your own copy of
+the iPadOS restore image, and the firmware from your own tablet.
 
-## Build
+## What works
 
-Unified product workflow (`envsetup.sh` / `out/target/product/<codename>/`):
+"Works" means seen on the tablet. "Untested" means built only.
 
-    source ./envsetup.sh
-    lunch hakios_redwood-userdebug
-    mka bootimage        # OpenCore EFI + OpenDuet boot.img
-    mka package          # out/target/product/redwood/ bundle (manifest, SHA256SUMS, zip)
+| Part | State |
+|---|---|
+| Boot to the home screen, 7 of 8 cores | Works, about 45 s from restart to USB network, then minutes of background work |
+| GPU drawing (Adreno 510 through Mesa's freedreno) | Works, with faults listed below |
+| Touch, power, volume and home buttons | Work |
+| Wi-Fi (QCA6174 over SDIO, ath10k) | Joins WPA2 networks and remembers them |
+| USB network (192.168.7.2) | Works |
+| Charging and battery percentage | Work |
+| Data kept after a restart, on the internal storage | Works |
+| H.264 decoding in hardware (Venus) | Works in a test: 60 of 60 pictures of a 720p film, 166 a second. Not tried in Safari |
+| Sound (RT5659 through the audio DSP) | A test tone was heard. Sound from iPadOS not confirmed |
+| Light and motion sensors | Give readings. Auto-brightness and rotation not confirmed |
+| Safari | Its page process no longer crashes at start. A loaded page not confirmed |
+| Recents and Back keys, microSD card in Files | Untested by hand |
+| Bluetooth | The chip starts, iPadOS does not turn it on |
+| Microphone | Not written |
+| Cameras, fingerprint | Not planned |
 
-Or directly step by step:
+## Known faults
 
-1. Kernel: `kernel/build.sh` (or `make kernel-check`, with LLVM's tools).
-2. Loader & OpenCore/OpenDuet: `arch/arm64/boot/build.sh`, then `tools/opencore.sh` (or `make package DEVICE=redwood`).
-3. Darwin's images: `darwin/userland/inj26.sh`, then `darwin/userland/root26-darwin.sh`.
+- **Speed.** Settings scrolls at about 60 fps, opening and closing apps runs at 23 to 35 fps.
+- **Heat.** About 62 to 68 C at rest, 89 to 91 C in the first minutes after a start. The firmware resets the chip at 105 C, so the kernel
+  slows down from 74 C and leaves iPadOS for TWRP at 100 C.
+- **Settings crashes** on some pages: CoreImage takes an OpenGL ES path that only the window server has here.
+- The Wi-Fi sign is missing from the status bar, although the network is joined.
+- Control Center's panels are missing. A black square can cover part of the keyboard. The large photo widget stays white.
 
-What each step needs: [Documentation/building.md](Documentation/building.md).
+## Read next
 
-## Run
+- [Building and running it](t813/docs/BUILD.md)
+- [Hardware map, findings and what comes next](t813/docs/NOTES.md)
+- [The live probe](t813/docs/PROBE.md): frame rate, heat, processor use, log, touches and screenshots over USB
 
-In QEMU:
+## Warning
 
-    make qemu
+Installing this erases Android's data. It writes the boot and userdata partitions only, and you need TWRP in the recovery partition to get
+back. It sets processor voltages and drives the charger. Use it at your own risk, and stay with the tablet while it charges.
 
-On a phone:
+## Credits and licences
 
-    ./bench enter
-    ./bench ramdisk IMAGE
-    BENCH_DEFCONFIG=NAME ./bench run
+- [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) for the kernel port, the loader and the user space tools
+- [joranv1/ios-sailfish](https://github.com/joranv1/ios-sailfish) and [MakrSas/ios-topaz](https://github.com/MakrSas/ios-topaz), read for
+  comparison
+- Mesa (freedreno), Linux and FreeBSD's LinuxKPI
 
-On a phone's first day NAME goes `phone_first`, `phone_look`, `phone_metal`, `phone_ufs_check`, `phone_perf`.
-`tools/defconfig.py --list` names all the defconfigs. The runs in order and what each must say:
-[Documentation/phone-test.ru.md](Documentation/phone-test.ru.md).
-
-A new phone: [Documentation/porting.md](Documentation/porting.md), and on one page
-[Documentation/porting-checklist.md](Documentation/porting-checklist.md). The Redwood (POCO X5 Pro) files are kept in the
-separate `poco-x5-pro-device` and `poco-x5-pro-uefi` repositories; this kernel is not tied to one phone.
-
-## Layout
-
-| Directory | What |
-| --- | --- |
-| `boot/opencore/` | **HakiOS OpenCore** & **OpenDuet** UEFI boot kit (portable Snapdragon ADB dumper, `EFI/` builder, `boot.img` packager) |
-| `device/` | Declarative device and SoC product manifests (`device/common/`, `device/qcom/`, `device/xiaomi/redwood/`) |
-| `arch/arm64/` | The loader, the UEFI port, the boards (`boot/dts/`), the defconfigs (`configs/`) |
-| `drivers/` | The drivers (`board/`) and the IOKit replacements (`iokit/`) |
-| `fs/` | APFS, read and written, and the file system in memory |
-| `crypto/`, `security/` | The kernel's cryptography provider and the AMFI replacement |
-| `init/`, `lib/` | The first programs Darwin runs and their small C library |
-| `graphics/arcturus/` | **Arcturus Engine** GPU driver, PM4/GMEM scheduler, AIR→NIR→IR3 compiler, runtime plug-in & Rust helper |
-| `components/` | Parts of Darwin: Apple ID, the keystore, camera, sound, brightness, wallpaper, status bar, tweaks |
-| `kernel/` | Apple's release, the patches to it, and the tools that build the kernel |
-| `darwin/` | Darwin 26/27 user space: the image and library builders |
-| `tools/`, `workbench/`, `scripts/` | The tools, the tests that need no phone, and what you run by hand |
-| `samples/` | Starting points to copy: a phone's own repository, a defconfig |
-
-The whole map: [Documentation/layout.md](Documentation/layout.md). Who keeps what: `MAINTAINERS`.
-
-## Contributing
-
-* Change the file where it is kept (`drivers/board/thermal.c`), not a copy in an assembled tree.
-* `make check` must pass; for a kernel change also `kernel/verify.sh` and `kernel/syntax-check.sh`.
-* One topic a commit. The subject starts with what it touches (`drivers/board/thermal:`), the body says why.
-* Nothing of Apple's, of a phone maker's or of a vendor's is committed: `tools/check-publishable.sh` looks.
-
-More: [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Developers
-
-* @oodze
-* @netusd
-* @chainarb
-* @wryzzew
-* @hxfuxyyXD
-* 🇨🇳 @hualuo520, Rhaenja Hun｜杭润嘉, Developer / Sponsor
-
-## Licence
-
-Our work is MIT (`LICENSES/preferred/MIT`). What extends Apple's kernel and what came from HakiOS is APSL 2.0
-(`LICENSES/other/APSL-2.0`). The list: [NOTICE.md](NOTICE.md).
+See [NOTICE.md](NOTICE.md) and [LICENSES](LICENSES). XNU is under the Apple Public Source License 2.0. Not affiliated with Apple or Samsung.

@@ -1,0 +1,144 @@
+diff --git a/config/MASTER.arm64.bcm2837 b/config/MASTER.arm64.bcm2837
+index 62e6b48..e51f661 100644
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -18,11 +18,11 @@
+ #
+ #  KERNEL_BASE =    [ arm64 config_pmap_ppl xsmall msgb_small config_embedded config_enforce_signed_code config_code_signature_reconstitution config_requires_u32_munging config_darkboot nos_arm_pmap nos_arm_asm ARM_EXTRAS_BASE ]
+ #  KERNEL_RELEASE = [ KERNEL_BASE release ]
+-#  KERNEL_DEV =     [ KERNEL_BASE development mach_assert config_xnupost proc_ref_debug config_proc_resource_limits config_ext_paniclog ]
++#  KERNEL_DEV =     [ KERNEL_BASE development config_proc_resource_limits ]
+ #  KERNEL_DEBUG =   [ KERNEL_BASE debug mach_assert config_xnupost config_waitq_stats config_workloop_debug config_proc_resource_limits config_ext_paniclog ]
+ #  BSD_BASE =       [ mach_bsd psynch config_proc_uuid_policy config_personas config_imageboot config_imageboot_img4 ]
+ #  BSD_RELEASE =    [ BSD_BASE ]
+-#  BSD_DEV =        [ BSD_BASE config_netboot config_imgsrc_access config_coredump config_ucoredump pgo config_vnguard ]
++#  BSD_DEV =        [ BSD_BASE config_netboot config_imgsrc_access config_coredump config_ucoredump ]
+ #  BSD_DEBUG =      [ BSD_BASE config_netboot config_imgsrc_access config_coredump config_ucoredump pgo config_vnguard ]
+ #  FILESYS_BASE =   [ devfs fifo fs_compression config_protect config_mnt_rootsnap config_triggers config_fse routefs namedstreams config_dataless_files bindfs mockfs ramfs apfs]
+ #  FILESYS_RELEASE= [ FILESYS_BASE ]
+@@ -34,7 +34,7 @@
+ #  SKYWALK_DEBUG =  [ SKYWALK_BASE ]
+ #  NETWORKING =     [ inet bpfilter if_bridge traffic_mgt dummynet ah_all_crypto if_fake if_redirect ]
+ #  NETWORKING_RELEASE = [ NETWORKING ]
+-#  NETWORKING_DEV = [ NETWORKING_RELEASE packet_mangler if_headless kctl_test ]
++#  NETWORKING_DEV = [ NETWORKING_RELEASE ]
+ #  NETWORKING_DEBUG = [ NETWORKING_DEV ]
+ #  VPN =            [ ipsec flow_divert necp content_filter ]
+ #  PF_RELEASE =     [ pf ]
+@@ -43,11 +43,11 @@
+ #  MULTIPATH =      [ multipath mptcp ]
+ #  IOKIT_BASE =     [ iokit iokitcpp no_kernel_hid config_sleep ]
+ #  IOKIT_RELEASE =  [ IOKIT_BASE ]
+-#  IOKIT_DEV =      [ IOKIT_BASE iokitstats iotracking ]
++#  IOKIT_DEV =      [ IOKIT_BASE ]
+ #  IOKIT_DEBUG =    [ IOKIT_BASE iokitstats iotracking]
+ #  LIBKERN_BASE =   [ libkerncpp config_blocks config_kec_fips zlib crypto_sha2 config_img4 ]
+ #  LIBKERN_RELEASE =[ LIBKERN_BASE ]
+-#  LIBKERN_DEV =    [ LIBKERN_BASE iotracking ]
++#  LIBKERN_DEV =    [ LIBKERN_BASE ]
+ #  LIBKERN_DEBUG =  [ LIBKERN_BASE iotracking ]
+ #if SOC_IS_VIRTUALIZED
+ #  CPU_COUNTERS_BASE = [ ]
+@@ -56,11 +56,11 @@
+ #endif /*SOC_IS_VIRTUALIZED*/
+ #  PERF_DBG_BASE =  [ mach_kdp config_serial_kdp CPU_COUNTERS_BASE kperf ]
+ #  PERF_DBG_RELEASE=[ PERF_DBG_BASE ist_kdebug ]
+-#  PERF_DBG_DEV =   [ PERF_DBG_BASE config_dtrace lock_stats zleaks kdp_interactive_debugging alternate_debugger config_debug_syscall_rejection config_iotrace config_memory_microstackshot ]
++#  PERF_DBG_DEV =   [ PERF_DBG_BASE zleaks kdp_interactive_debugging alternate_debugger ]
+ #  PERF_DBG_DEBUG = [ PERF_DBG_BASE config_dtrace lock_stats zleaks kdp_interactive_debugging alternate_debugger config_debug_syscall_rejection config_iotrace config_memory_microstackshot ]
+ #  MACH_BASE =      [ mach config_ecc_logging vc_progress_white importance_inheritance config_atm config_coalitions config_iosched config_library_validation config_sysdiagnose config_telemetry config_mach_bridge_recv_time config_quiesce_counter phys_write_acct config_io_compression_stats config_service_port_info ]
+ #  MACH_RELEASE =   [ MACH_BASE config_skip_precise_user_kernel_time debugger_for_zone_info ]
+-#  MACH_DEV =       [ MACH_BASE config_io_accounting importance_trace config_task_suspend_stats ]
++#  MACH_DEV =       [ MACH_BASE ]
+ #  MACH_DEBUG =     [ MACH_BASE config_io_accounting importance_trace importance_debug config_task_suspend_stats ]
+ #  SCHED_BASE =     [ config_sched_timeshare_core config_sched_deferred_ast config_clutch config_sched_sfi config_taskwatch config_preadopt_tg ]
+ #  SCHED_RELEASE =  [ SCHED_BASE ]
+@@ -68,7 +68,7 @@
+ #  SCHED_DEBUG =    [ SCHED_BASE config_sched_rt_allow ]
+ #  VM_BASE =        [ vm_pressure_events jetsam memorystatus config_code_decryption phantom_cache config_secluded_memory config_cs_validation_bitmap config_deferred_reclaim config_map_ranges ]
+ #  VM_RELEASE =     [ VM_BASE ]
+-#  VM_DEV =         [ VM_BASE dynamic_codesigning ubsan_minimal ]
++#  VM_DEV =         [ VM_BASE dynamic_codesigning ]
+ #  VM_DEBUG =       [ VM_BASE dynamic_codesigning ubsan_minimal ]
+ #  VM_KASAN =       [ VM_BASE dynamic_codesigning kernel_tagging kernel_tbi config_kasan config_ubsan config_kcov config_ksancov ]
+ #  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]
+diff --git a/iokit/IOKit/assert.h b/iokit/IOKit/assert.h
+index cb50d2f..1c6c6de 100644
+--- a/iokit/IOKit/assert.h
++++ b/iokit/IOKit/assert.h
+@@ -37,7 +37,7 @@ extern "C" {
+ #ifdef KERNEL
+ #if IOASSERT
+ #undef MACH_ASSERT
+-#define MACH_ASSERT     1
++#define MACH_ASSERT     0
+ #endif
+ #endif
+ #include <kern/assert.h>
+diff --git a/libkern/libkern/c++/OSLib.h b/libkern/libkern/c++/OSLib.h
+index b929aff..e4fb08a 100644
+--- a/libkern/libkern/c++/OSLib.h
++++ b/libkern/libkern/c++/OSLib.h
+@@ -31,7 +31,7 @@
+ #include <libkern/OSBase.h>
+ 
+ #ifdef KERNEL
+-#define MACH_ASSERT 1
++#define MACH_ASSERT 0
+ #endif
+ 
+ #include <kern/lock_types.h>
+diff --git a/osfmk/ipc/ipc_port.h b/osfmk/ipc/ipc_port.h
+index b4293ab..01e63a2 100644
+--- a/osfmk/ipc/ipc_port.h
++++ b/osfmk/ipc/ipc_port.h
+@@ -200,7 +200,7 @@ struct ipc_port {
+ 	uint32_t                        ip_made_pid;    /* for debugging */
+ #endif  /* MACH_ASSERT */
+ };
+-#if DEVELOPMENT || DEBUG
++#if MACH_ASSERT
+ xnu_static_assert_struct_size(struct ipc_port, 160);
+ #else /* DEVELOPMENT || DEBUG */
+ xnu_static_assert_struct_size(struct ipc_port, 144);
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 0c30c31..64480d4 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -10022,3 +10022,36 @@ sysctl_clutch_thread_group_cpu_time_for_thread(__unused thread_t thread,
+ #endif /* !SCHED_TEST_HARNESS */
+ 
+ #endif /* DEVELOPMENT || DEBUG */
++
++/* the lean kernel (no xnupost, dtrace, iotracking, mach_assert): what the rest still names */
++#include <kern/thread.h>
++extern void zone_leaks_scan(uintptr_t *instances, uint32_t count, uint32_t zoneSize, uint32_t *found);
++void
++zone_leaks_scan(__unused uintptr_t *instances, __unused uint32_t count, __unused uint32_t zoneSize, uint32_t *found)
++{
++	*found = 0;
++}
++extern void xnu_vs_xnu_panic_test(void) __attribute__((noreturn));
++void
++xnu_vs_xnu_panic_test(void)
++{
++	panic("not in this kernel");
++}
++extern void stack_overflow_panic_test(void) __attribute__((noreturn));
++void
++stack_overflow_panic_test(void)
++{
++	panic("not in this kernel");
++}
++extern vm_offset_t thread_get_kernel_stack(thread_t thread);
++vm_offset_t
++thread_get_kernel_stack(thread_t thread)
++{
++	return thread != THREAD_NULL ? thread->kernel_stack : 0;
++}
++extern uint32_t thread_get_block_hint(thread_t thread);
++uint32_t
++thread_get_block_hint(thread_t thread)
++{
++	return (uint32_t)thread->block_hint;
++}

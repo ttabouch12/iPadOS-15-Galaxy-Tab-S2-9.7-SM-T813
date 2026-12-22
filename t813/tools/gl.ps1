@@ -1,0 +1,4 @@
+# a short GPU run of iPadOS: gl.ps1 NAME SECONDS "more boot-args"
+param([string]$name='ipad_gl',[int]$ret=60,[string]$more='',[int]$mhz=200)
+& D:\ios-port\shim\all.ps1 -name $name -cpus 7 -rd emmc0 -ret $ret -mhz $mhz -args2 "applog=1 a72=72 gpu=1 gpu_fw=0x23800000 park_small=0 memhole_start=0x84000000 memhole_end=0xa0400000 $more" -kernel 0 *> "D:\ios-port\logs\$name.out"; gc "D:\ios-port\logs\$name.out" -Tail 1
+$a=[IO.File]::ReadAllText('D:\ios-port\logs\runs\last.txt',[Text.Encoding]::GetEncoding(28591)) -split "`n"; $a | sls 'adreno|HakiosGPU|panic\(|hakios15: Open|hakios-gl|us each in the driver|memlimit|backboardd.*ends' | ? {$_.Line -notmatch 'replaced|GL_'} | select -First 60 | % { $_.Line.Substring(0,[Math]::Min(260,$_.Line.Length)) }
