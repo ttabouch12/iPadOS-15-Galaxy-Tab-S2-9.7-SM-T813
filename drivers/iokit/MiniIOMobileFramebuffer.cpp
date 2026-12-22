@@ -2874,6 +2874,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		hakios_cpufreq_hint();
 	}
 	frame_before = frame_now;
+	gFramesShown = gFramesShown + 1;
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
 	uint32_t layers = 0;
@@ -3438,6 +3439,7 @@ IOMobileFramebufferUserClient::clientClose(void)
 		fClosed = true;
 		IOLockUnlock(fLock);
 	}
+	gRefreshCall = NULL;
 	if (fVSyncCall != NULL) {
 		thread_call_cancel_wait(fVSyncCall);
 	}
@@ -3502,11 +3504,101 @@ IOMobileFramebufferUserClient::vsyncFired(thread_call_param_t self, thread_call_
 	((IOMobileFramebufferUserClient *) self)->vsync();
 }
 
+/*
+ * The refresh told less often when nobody is there (the Galaxy Tab S2; boot-arg refresh_rest=0: not). The home screen's clock moves its
+ * second hand 20 times a second, and each of those is a frame of the whole screen: the window server and SpringBoard together had a
+ * core's time of nothing else (t33, 22.12.2026), and the tablet stood at 70 degrees. After REST_AFTER_S without a touch, with 1 to
+ * REST_FRAMES frames in each of the last seconds (a film has 24 and more, an animation 60), the refresh is told 5 times a second; for
+ * a tenth of a second in every second it is told as ever, and if a frame comes for each of those, something does move: over with it.
+ * A touch ends it at once (hakios_refresh_wake()). And at half the rate, 30 a second, while the chip is hot (board/cpufreq.c).
+ */
+#define REST_AFTER_S            6
+#define REST_FRAMES             21
+extern "C" volatile uint32_t hakios_soc_hot;
+extern "C" void hakios_refresh_wake(void);
+static volatile uint32_t gFramesShown;
+static volatile bool gRefreshRests;
+static volatile uint64_t gRefreshTouched;
+static thread_call_t volatile gRefreshCall;
+
+void
+hakios_refresh_wake(void)
+{
+	thread_call_t call = gRefreshCall;
+
+	gRefreshTouched = mach_absolute_time();
+	if (gRefreshRests) {
+		gRefreshRests = false;
+		if (call != NULL) {
+			thread_call_enter_delayed(call, mach_absolute_time());
+		}
+	}
+}
+
+/* at each refresh told: how long until the next, in refreshes */
+static unsigned
+refreshRest(void)
+{
+	static uint32_t allowed = ~0u, before, calm, told, probe_from;
+	static uint64_t second_at;
+	const uint64_t now = mach_absolute_time();
+	uint64_t since;
+
+	if (allowed == ~0u) {
+		allowed = hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976);
+		PE_parse_boot_argn("refresh_rest", &allowed, sizeof(allowed));
+	}
+	if (!allowed) {
+		return 1;
+	}
+	absolutetime_to_nanoseconds(now - second_at, &since);
+	if (since >= NSEC_PER_SEC) {
+		uint32_t frames = gFramesShown - before;
+		uint64_t untouched;
+
+		absolutetime_to_nanoseconds(now - gRefreshTouched, &untouched);
+		calm = untouched >= REST_AFTER_S * NSEC_PER_SEC && frames >= 1 && (gRefreshRests || frames <= REST_FRAMES) ? calm + 1 : 0;
+		if (calm == 0) {
+			gRefreshRests = false;
+		} else if (calm >= 3 && !gRefreshRests) {
+			gRefreshRests = true;
+			if (told++ < 4) {
+				hakios_tl("refresh: at rest: %u frames in the last second, nobody touches\n", frames);
+			}
+		}
+		before = gFramesShown;
+		second_at = now;
+		since = 0;
+		probe_from = gFramesShown;
+	}
+	if (gRefreshRests) {
+		if (since < 100 * NSEC_PER_MSEC) {
+			return 1;
+		}
+		if (since < 300 * NSEC_PER_MSEC && gFramesShown - probe_from >= 5) {
+			gRefreshRests = false;          /* (a frame for each: an animation) */
+			calm = 0;
+			return 1;
+		}
+		return 12;
+	}
+	return hakios_soc_hot ? 2 : 1;
+}
+
 /* With the lock held. */
 void
 IOMobileFramebufferUserClient::armVSync(void)
 {
 	uint64_t period, now = mach_absolute_time();
+	const unsigned rest = refreshRest();
+
+	gRefreshCall = fVSyncCall;
+	if (rest > 1) {
+		nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz() * rest, &period);
+		fVSyncTime = fVSyncTime + period > now && fVSyncTime <= now + period ? fVSyncTime + period : now + period;
+		thread_call_enter_delayed(fVSyncCall, fVSyncTime);
+		return;
+	}
 
 	/* one refresh after the last, not after whenever we got round to this: the rate does not drift */
 	if (gPanel.ok) {
@@ -3548,6 +3640,9 @@ IOMobileFramebufferUserClient::vsync(void)
 	bool send = false;
 
 	IOLockLock(fLock);
+	if (fVSyncTime > mach_absolute_time() + usToAbs(2000)) {
+		fVSyncTime = mach_absolute_time();      /* (woken before its time: hakios_refresh_wake()) */
+	}
 	now = fVSyncTime;
 	if (fClosed || fCallbacks[kFBNotifyVSync] == 0 || fPorts[kFBNotifyVSync] == NULL) {
 		fVSyncRunning = false;

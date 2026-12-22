@@ -178,6 +178,7 @@ count_fingers(uint32_t type, uint32_t finger)
 }
 
 extern void hakios_cpufreq_hint(void);         /* board/cpufreq.c */
+extern void hakios_refresh_wake(void);         /* MiniIOMobileFramebuffer.cpp */
 
 static void
 touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_driver)
@@ -186,6 +187,7 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	uint32_t unread = 0;
 	int reader = 0;
 
+	hakios_refresh_wake();
 	hakios_cpufreq_hint();          /* (the interface is about to move: board/cpufreq.c GOV_HINT_MS) */
 
 	lck_mtx_lock(&touch_lock);

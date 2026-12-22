@@ -941,6 +941,101 @@ a72_go(unsigned from, unsigned to)
 	return to > from || a72_volts(a72_levels[to].mv);
 }
 
+/*
+ * The Cortex-A53s, which the boot shim leaves at 1305.6 MHz and 1.145 V: back at the boot loader's 800 MHz and 1.05 V while they have
+ * little to do. Supply: PM8950 S5 (SID 1, 0x2000), over the same bus; PLL 0xb116000 stays set, only the mux is moved.
+ */
+static vm_offset_t a53_out, a53_mux;
+static uint32_t a53_step, a53_top;
+
+static bool
+a53_volts(uint32_t target)
+{
+	while (a53_step != target) {
+		const uint32_t step = a53_step < target ? MIN(a53_step + 5, target) : MAX(a53_step - 5, target);
+
+		for (unsigned tries = 0;; tries++) {
+			a72_wr(a53_out + 0x10, step);
+			a72_wr(a53_out, 0x41 << 4);
+			if (a72_poll(a53_out + 0x08, 1, 1, 10000) && (a72_rd(a53_out + 0x08) & 0xe) == 0) {
+				break;
+			}
+			if (tries == 20) {
+				return false;
+			}
+			delay(200);
+		}
+		a53_step = step;
+		delay(40);
+	}
+	delay(100);
+	return true;
+}
+
+static bool
+a53_source(uint32_t cfg)
+{
+	a72_wr(a53_mux + 4, cfg);
+	a72_wr(a53_mux, a72_rd(a53_mux) | 1);
+	return a72_poll(a53_mux, 1, 0, 500);
+}
+
+static bool
+a53_go(bool fast)
+{
+	if (fast) {
+		return a53_volts(a53_top) && a53_source(5u << 8 | 2) && a53_source(5u << 8 | 1);
+	}
+	return a53_source(4u << 8 | 1) && a53_volts(FTS_STEPS(1050000));
+}
+
+static void
+a53_find(void)
+{
+	vm_offset_t core = ml_io_map(A72_SPMI_CORE, 0x1000), in, mux = ml_io_map(0x0b111000, 0x1000) + 0x50;
+	uint32_t channel, on = 1;
+
+	PE_parse_boot_argn("a53_gov", &on, sizeof(on));
+	for (channel = 0; on && channel < 512; channel++) {
+		if (((a72_rd(core + 0x800 + 4 * channel) >> 8) & 0xfff) == 0x120) {
+			break;
+		}
+	}
+	if (!on || channel == 512 || (a72_rd(mux + 4) & 0x71f) != (5u << 8 | 1)) {
+		tell("a53: left as they are (channel %u, source %#x)\n", channel, a72_rd(mux + 4));
+		return;
+	}
+	in = ml_io_map(A72_SPMI_OBSRVR + 0x8000ull * channel, 0x1000);
+	a72_wr(in, 1u << 27 | 0x41 << 4);
+	if (!a72_poll(in + 0x08, 1, 1, 10000) || (a72_rd(in + 0x08) & 0xe) != 0) {
+		return;
+	}
+	a53_top = a53_step = a72_rd(in + 0x18) & 0xff;
+	if (a53_top < FTS_STEPS(1100000) || a53_top > FTS_STEPS(1165000)) {
+		tell("a53: their supply is at step %#x: left as they are\n", a53_top);
+		return;
+	}
+	a53_out = ml_io_map(A72_SPMI_CHNLS + 0x8000ull * channel, 0x1000);
+	a53_mux = mux;
+}
+
+/* the 3D core at 300 or 480 MHz (GPLL4 over 4 or 2.5), its supply as the shim set it */
+static void
+gpu_cool(bool cool)
+{
+	static vm_offset_t rcg;
+
+	if (rcg == 0) {
+		rcg = ml_io_map(0x01859000, 0x1000);
+	}
+	if ((a72_rd(rcg + 4) & 0x700) == 5u << 8) {
+		a72_wr(rcg + 4, 5u << 8 | (cool ? 7 : 4));
+		a72_wr(rcg, a72_rd(rcg) | 1);
+	}
+}
+
+volatile uint32_t hakios_soc_hot;       /* the display's refresh at half its rate (MiniIOMobileFramebuffer.cpp refreshRest()) */
+
 static void
 a72_guard(void *argument, __unused wait_result_t result)
 {
@@ -956,11 +1051,63 @@ a72_guard(void *argument, __unused wait_result_t result)
 	unsigned which = 0;
 	uint64_t span;
 
+	const ml_topology_info_t *topology = ml_get_topology_info();
+	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time();
+	unsigned big_full = 0, big_easy = 0, small_full = 0, small_easy = 0, small_fast = 0;
+	bool fast = true, cool = false;
+
 	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &span);
 	thread_set_thread_name(current_thread(), "hakios a72");
+	a53_find();
 	for (;;) {
-		const uint64_t hint = os_atomic_load(&gov_hint_at, relaxed);
-		unsigned want = hint != 0 && mach_absolute_time() - hint < span ? most : 1;
+		const uint64_t hint = os_atomic_load(&gov_hint_at, relaxed), now = mach_absolute_time();
+		const bool moving = hint != 0 && now - hint < span;
+		uint32_t big = 0, small = 0;
+		unsigned want;
+
+		/*
+		 * What the busiest core of each kind did since the last look, 8 ms ago. While the interface moves the A72s stand at 1382 MHz,
+		 * and go to their most only when one of them has had no rest for two looks; without that they go by their load alone.
+		 */
+		for (unsigned i = 0; i < topology->num_cpus && i < MAX_CPUS; i++) {
+			uint64_t idle = 0, busy;
+
+			if (now == then || !ml_cpu_idle_time((int)i, &idle)) {
+				continue;
+			}
+			busy = now - then > idle - idle_before[i] ? now - then - (idle - idle_before[i]) : 0;
+			idle_before[i] = idle;
+			busy = MIN(100, 100 * busy / (now - then));
+			if (topology->cpus[i].l2_access_penalty == 0) {
+				big = MAX(big, (uint32_t)busy);
+			} else {
+				small = MAX(small, (uint32_t)busy);
+			}
+		}
+		then = now;
+		big_full = big >= 92 ? big_full + 1 : 0;
+		big_easy = big < 60 ? big_easy + 1 : 0;
+		if (moving) {
+			want = big_full >= 2 || (at == most && big_easy < 4) ? most : 1;
+		} else {
+			want = big_full >= 6 || (at >= 1 && big_easy < 12) ? 1 : 0;
+		}
+		small_full = small >= 90 ? small_full + 1 : 0;
+		small_easy = small < 55 ? small_easy + 1 : 0;
+		if (a53_mux != 0) {
+			const bool now_fast = t < 880 && (small_full >= (moving ? 2 : 6) || (fast && small_easy < 25));
+
+			if (now_fast != fast) {
+				if (a53_go(now_fast)) {
+					fast = now_fast;
+				} else {
+					tell("a53: to %s: not taken: left at 800 MHz\n", now_fast ? "1305 MHz" : "800 MHz");
+					(void)a53_source(4u << 8 | 1);
+					a53_mux = 0;
+				}
+			}
+			small_fast += fast;
+		}
 
 		if (ticks++ % 12 == 0) {
 			t = soc_tenths(&which);
@@ -972,8 +1119,13 @@ a72_guard(void *argument, __unused wait_result_t result)
 				cap++;
 			}
 		}
-		if (want == 1 && t >= 600) {
-			want = 0;                       /* nobody waits for anything: warm is enough */
+		if (cool ? t < 760 : t >= 820) {
+			cool = !cool;
+			gpu_cool(cool);
+		}
+		if (hakios_soc_hot ? t < 800 : t >= 870) {
+			hakios_soc_hot = !hakios_soc_hot;
+			tell("soc: %d.%d C: the display %s\n", t / 10, t % 10, hakios_soc_hot ? "at 30 a second" : "at its own rate again");
 		}
 		if (t >= 1000) {
 			/* the end of the run while there still is one, with its log; two readings, not a stray one */
@@ -1001,10 +1153,11 @@ a72_guard(void *argument, __unused wait_result_t result)
 		all++;
 		high += at == most;
 		if (ticks % 1200 == 0) {
-			tell("soc: %d.%d C (sensor %u), highest so far %d.%d; the A72s at %u MHz, at most %u, at the top %u%% of the time, %u changes\n",
+			tell("soc: %d.%d C (sensor %u), highest so far %d.%d; the A72s at %u MHz, at most %u, at the top %u%% of the time, %u changes; "
+			    "the A53s fast %u%%, the GPU at %u MHz\n",
 			    t / 10, t % 10, which, highest / 10, highest % 10, at == 0 ? 800 : a72_levels[at].l * 192 / 10,
-			    cap == 0 ? 800 : a72_levels[cap].l * 192 / 10, high * 100 / all, changes);
-			high = all = 0;
+			    cap == 0 ? 800 : a72_levels[cap].l * 192 / 10, high * 100 / all, changes, small_fast * 100 / all, cool ? 300 : 480);
+			high = all = small_fast = 0;
 		}
 		delay_for_interval(8, NSEC_PER_MSEC);
 	}
