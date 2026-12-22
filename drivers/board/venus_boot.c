@@ -473,6 +473,9 @@ property(uint32_t type, uint32_t a, uint32_t b, uint32_t c, unsigned words)
 	const uint32_t p[] = { 20 + 4 * words, 0x11001, SID, 1, type, a, b, c };
 
 	hfi_send(p);
+	if (hfi_next(5) != 0) {                                 /* (no answer to a property that is taken) */
+		say("venus: property %#x (%#x, %#x, %#x): message %#x, event %#x, error %#x\n", type, a, b, c, msg[1], msg[3], msg[4]);
+	}
 }
 
 static uint32_t film_next;
@@ -519,6 +522,7 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 	property(0x1001, 1, width, height, 3);                  /* FRAME_SIZE: in, out */
 	property(0x1001, 2, width, height, 3);
 	property(0x1003, 2, 2, 0, 2);                           /* UNCOMPRESSED_FORMAT_SELECT: out, NV12 */
+	property(0x201008, 2, 0x1000003, 0, 2);                         /* BUFFER_ALLOC_MODE: out, dynamic: each picture's memory comes with its FILL_BUFFER */
 	for (int round = 0; round < 2; round++) {
 		const uint32_t ask[] = { 20, 0x211009, SID, 1, 0x202001 };      /* BUFFER_REQUIREMENTS */
 
@@ -565,13 +569,11 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 	}
 	for (uint32_t i = 0; i < out_count; i++) {
 		out[i] = film_take(out_size);
-		const uint32_t p[] = { 40, 0x11002, SID, 2, out_size, 0, out_size, 1, out[i], 0 };
 
 		if (out[i] == 0) {
 			say("venus: the film's place is too small\n");
 			return;
 		}
-		hfi_send(p);
 	}
 	{ const uint32_t p[] = { 12, 0x211001, SID }; hfi_send(p); }
 	if (!hfi_expect(0x221001, "its resources loaded")) {
