@@ -324,6 +324,32 @@ slot_start(struct slot *s, uint64_t controller, uint64_t wrapper)
 	}
 }
 
+/* SIZE bytes of the kernel's memory onto the microSD card (never the eMMC) from its first sector on; false if it does not take them */
+bool hakios_card_write(const void *data, uint64_t size);
+
+bool
+hakios_card_write(const void *data, uint64_t size)
+{
+	struct slot *card = NULL;
+	bool good = true;
+
+	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+		if (slots[i].ready && !slots[i].emmc) {
+			card = &slots[i];
+		}
+	}
+	if (card == NULL || size / SD_SECTOR + 1 > card->sectors) {
+		return false;
+	}
+	for (uint64_t done = 0; done < size && good; done += SD_MAX_XFER) {
+		lck_mtx_lock(&sd_lock);
+		slot = card;
+		good = card_io(done / SD_SECTOR, (uint8_t *)__DECONST(void *, data) + done, SD_MAX_XFER / SD_SECTOR, true);
+		lck_mtx_unlock(&sd_lock);
+	}
+	return good;
+}
+
 void
 hakios_sdhci_init(void)
 {

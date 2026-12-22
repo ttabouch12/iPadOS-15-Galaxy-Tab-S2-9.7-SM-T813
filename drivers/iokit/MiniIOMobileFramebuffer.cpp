@@ -177,6 +177,9 @@ static TUNABLE(uint32_t, gRecStart, "rec_start", 0);
 static TUNABLE(uint32_t, gRecMegabytes, "rec_mb", 480);
 static TUNABLE(uint32_t, gRecRing, "rec_ring", 0);
 static TUNABLE(uint32_t, gRecStep, "rec_step", 3);
+static TUNABLE(uint32_t, gRecAt, "rec_at", 0);           /* or from this second of the kernel's own time on */
+static TUNABLE(uint32_t, gRecCard, "rec_card", 0);       /* 1: written onto the microSD card once done, from its first sector on */
+extern "C" bool hakios_card_write(const void * data, uint64_t size);
 static TUNABLE(uint32_t, gDiff, "fb_diff", 0);
 /*
  * Boot-arg fb_filter=0: the picture is scaled to the panel nearest neighbour, as it once was. The
@@ -722,6 +725,7 @@ public:
 	uint32_t        fScanCleanFrames, fStatScanLate, fStatScanFrames;
 	void scanCalibrate(void);
 	void record(MiniIOSurface * s);
+	static void recToCard(void * self, wait_result_t result);
 	void flipStart(void);
 	unsigned flipBack(void);
 	bool pollFlipSettle(void);
@@ -1746,7 +1750,7 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 	MiniIOSurface * s = surfaces[0];
 	int32_t src[4], dst[4];
 
-	if (!fScanoutOK || fRecBase != NULL || fDiff || s == NULL || swapWord(swap, SWAP_SURFACE(0)) == 0) {
+	if (!fScanoutOK || (fRecBase != NULL && gNative == 0) || fDiff || s == NULL || swapWord(swap, SWAP_SURFACE(0)) == 0) {
 		return NULL;
 	}
 	if (gT813 && gTurn) {
@@ -1859,6 +1863,15 @@ hakios_display_quiesce(void)
 }
 
 void
+IOMobileFramebuffer::recToCard(void * self, wait_result_t result __unused)
+{
+	IOMobileFramebuffer * me = (IOMobileFramebuffer *) self;
+	const bool good = hakios_card_write(me->fRecBase, me->fRecUsed);
+
+	IOLog("MiniIOMobileFramebuffer: the recording, %llu bytes, %s\n", me->fRecUsed, good ? "is on the microSD card" : "NOT on the card");
+}
+
+void
 IOMobileFramebuffer::record(MiniIOSurface * s)
 {
 	struct rec_header * header = (struct rec_header *) fRecBase;
@@ -1873,7 +1886,7 @@ IOMobileFramebuffer::record(MiniIOSurface * s)
 		return;
 	}
 	absolutetime_to_nanoseconds(now - fFirstFrame, &since_first);
-	if (since_first < (uint64_t) gRecStart * NSEC_PER_SEC) {
+	if (since_first < (uint64_t) gRecStart * NSEC_PER_SEC || (gRecAt != 0 && micros(now) < (uint64_t) gRecAt * USEC_PER_SEC)) {
 		return;
 	}
 	if (fRecFirst == 0) {
@@ -1890,6 +1903,13 @@ IOMobileFramebuffer::record(MiniIOSurface * s)
 	if (since_start > (uint64_t) gRecSeconds * NSEC_PER_SEC || (fRecUsed + frame_size > fRecSize && !gRecRing)) {
 		fRecDone = true;
 		IOLog("MiniIOMobileFramebuffer: recording finished: %u frames, %llu MB\n", header->frames, fRecUsed >> 20);
+		if (gRecCard) {
+			thread_t thread;
+
+			if (kernel_thread_start(&IOMobileFramebuffer::recToCard, this, &thread) == KERN_SUCCESS) {
+				thread_deallocate(thread);
+			}
+		}
 		return;
 	}
 	if (fRecUsed + frame_size > fRecSize) {
@@ -3171,6 +3191,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
 	IOLockUnlock(fSwapLock);
 	drawn = mach_absolute_time();
+	if (recorded == NULL && scanned != NULL && fRecBase != NULL && !fRecDone) {
+		MiniIOSurfaceForCPU(scanned);
+		recorded = scanned;
+	}
 	if (recorded != NULL) {
 		record(recorded);
 	}
