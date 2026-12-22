@@ -1945,7 +1945,7 @@ IOMobileFramebuffer::record(MiniIOSurface * s)
 	fRecTo = to;
 	fRecFrameSize = frame_size;
 	fRecJob = s;
-	thread_wakeup(&fRecJob);
+	thread_wakeup((event_t) (uintptr_t) &fRecJob);
 	if (!fRecThread) {
 		thread_t thread;
 
@@ -1962,7 +1962,7 @@ IOMobileFramebuffer::recCopies(void * self, wait_result_t result __unused)
 	for (;;) {
 		IOMobileFramebuffer * me = (IOMobileFramebuffer *) self;
 
-		assert_wait(&me->fRecJob, THREAD_UNINT);
+		assert_wait((event_t) (uintptr_t) &me->fRecJob, THREAD_UNINT);
 		if (me->fRecJob != NULL) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 		} else {
