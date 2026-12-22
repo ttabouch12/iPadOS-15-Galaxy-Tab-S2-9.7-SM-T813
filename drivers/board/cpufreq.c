@@ -808,6 +808,88 @@ a72_poll(vm_offset_t a, uint32_t mask, uint32_t want, unsigned us)
 	return false;
 }
 
+/*
+ * The MSM8976's temperatures (TSENS, eleven sensors: msm-tsens.c, msm8976.dtsi; two calibration points a sensor in the fuses,
+ * at 30 and 120 degrees), four times a second: nothing else here keeps the A72s from cooking at 1.8 GHz. From 85 degrees on they run
+ * at two thirds of their clock (the same PLL over 1.5), from 95 at 800 MHz (GPLL0), and get it back 10 degrees below.
+ */
+static vm_offset_t a72_mux;
+static int a72_code30[11], a72_code120[11];
+
+static int
+soc_tenths(unsigned *which)
+{
+	static vm_offset_t tm;
+	int most = -1000;
+
+	if (tm == 0) {
+		static const struct { uint8_t word, shift; } one[] = {
+			{ 0, 8 }, { 0, 20 }, { 1, 0 }, { 1, 12 }, { 2, 8 }, { 2, 20 }, { 3, 0 }, { 3, 12 }, { 4, 3 }, { 4, 15 },
+		}, two[] = {
+			{ 0, 14 }, { 0, 26 }, { 1, 6 }, { 1, 18 }, { 2, 14 }, { 2, 26 }, { 3, 6 }, { 3, 18 }, { 4, 9 }, { 4, 21 }, { 5, 1 },
+		};
+		vm_offset_t fuse = ml_io_map(0x000a4000, 0x1000);
+		uint32_t f[6], base1, base2;
+
+		for (unsigned i = 0; i < 6; i++) {
+			f[i] = a72_rd(fuse + 0x218 + 4 * i);
+		}
+		base1 = f[0] & 0xff;
+		base2 = f[2] & 0xff;
+		for (unsigned i = 0; i < 11; i++) {
+			uint32_t a = i < 10 ? f[one[i].word] >> one[i].shift & 0x3f : f[4] >> 27 | (f[5] & 1) << 5;
+
+			a72_code30[i] = (int)((base1 + a) << 2);
+			a72_code120[i] = (int)((base2 + (f[two[i].word] >> two[i].shift & 0x3f)) << 2);
+			if (a72_code120[i] - a72_code30[i] < 200 || a72_code120[i] - a72_code30[i] > 400) {
+				a72_code30[i] = 500;
+				a72_code120[i] = 788;
+			}
+		}
+		tell("soc: temperature fuses: mode %u, sensor 0 codes %d %d\n", f[4] & 7, a72_code30[0], a72_code120[0]);
+		tm = ml_io_map(0x004a8000, 0x2000);
+	}
+	for (unsigned i = 0; i < 11; i++) {
+		uint32_t s = a72_rd(tm + 0x1044 + 4 * i);
+		int t = 300 + ((int)(s & 0x3ff) - a72_code30[i]) * 900 / (a72_code120[i] - a72_code30[i]);
+
+		if ((s >> 14 & 1) != 0 && t > most) {
+			most = t;
+			*which = i;
+		}
+	}
+	return most;
+}
+
+static void
+a72_guard(__unused void *argument, __unused wait_result_t result)
+{
+	static const uint32_t cfg[] = { 5u << 8 | 1, 5u << 8 | 2, 4u << 8 | 1 };
+	static const char *const name[] = { "full", "two thirds", "800 MHz" };
+	unsigned at = 0, looks = 0;
+	int highest = -1000;
+
+	for (;;) {
+		unsigned which = 0, want;
+		int t = soc_tenths(&which);
+
+		highest = MAX(highest, t);
+		want = t >= 950 ? 2 : t >= 850 ? MAX(at, 1) : t < 750 ? 0 : at;
+		if (want != at) {
+			a72_wr(a72_mux + 4, cfg[want]);
+			a72_wr(a72_mux, a72_rd(a72_mux) | 1);
+			(void)a72_poll(a72_mux, 1, 0, 500);
+			tell("soc: %d.%d C (sensor %u): the A72s at %s speed\n", t / 10, t % 10, which, name[want]);
+			at = want;
+		}
+		if (looks++ % 40 == 0) {
+			tell("soc: %d.%d C (sensor %u), highest so far %d.%d, the A72s at %s speed\n", t / 10, t % 10, which, highest / 10,
+			    highest % 10, name[at]);
+		}
+		delay_for_interval(250, NSEC_PER_MSEC);
+	}
+}
+
 static void
 a72_raise(void)
 {
@@ -889,6 +971,14 @@ a72_raise(void)
 		delay(50);
 	}
 	tell("a72: %u.%u MHz at %u mV\n", L * 192 / 10, L * 192 % 10, uv / 1000);
+	{
+		thread_t thread;
+
+		a72_mux = rcg;
+		if (kernel_thread_start(a72_guard, NULL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
+	}
 }
 
 void
