@@ -398,6 +398,8 @@ audio_plugin(vfs_context_t ctx)
 	printf("var_ram: the audio server's plug-in: error %d\n", error);
 }
 
+extern int unlink1(vfs_context_t, vnode_t, user_addr_t, enum uio_seg, int);      /* vfs_syscalls.c */
+
 /*
  * With staged_apps=1 (fs/apfs/apfs_vfsops.c) for the first time: installd and lsd are to look at /Applications again. installd does
  * when it does not know which build it last ran on, lsd when it has no database.
