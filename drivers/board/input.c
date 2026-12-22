@@ -410,9 +410,9 @@ tour(void *after, __unused wait_result_t w)
 		tour_swipe(38700, 60500, 38700, 60500);
 	} else if (end == 6) {          /* (the lock button: its sound; then on again) */
 		for (unsigned i = 0; i < 4; i++) {
-			touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_POWER, 0, 0, false);
+			touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_LOCK, 0, 0, false);
 			delay_for_interval(80, NSEC_PER_MSEC);
-			touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_POWER, 0, 0, false);
+			touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_LOCK, 0, 0, false);
 			delay_for_interval(4000, NSEC_PER_MSEC);
 		}
 	} else if (end == 4) {
