@@ -277,7 +277,7 @@ touch_library(vfs_context_t ctx)
 		from += touch15_pieces[i].size;
 	}
 	error = put(VAR "/hakios", VDIR, 0755, 0, 0, NULL, 0, ctx);
-	if (error == 0) {
+	if (error == 0 || error == EEXIST) {
 		error = put(TOUCH15, VREG, 0755, 0, 0, whole, TOUCH15_SIZE, ctx);
 	}
 	if (error == 0) {
@@ -320,9 +320,10 @@ graphics_library(vfs_context_t ctx)
 
 /* a memory filesystem over DIR of the read-only system, with what DIR had in it */
 static int
-memory_over(const char *dir, vfs_context_t ctx)
+memory_over(const char *dir, bool flash, vfs_context_t ctx)
 {
-	int error;
+	int error = ENOENT;
+	bool kept = false;
 
 	take_directory(dir, ctx);
 	for (struct entry *e = first; e != NULL; e = e->next) {
@@ -330,13 +331,26 @@ memory_over(const char *dir, vfs_context_t ctx)
 			take_directory(e->path, ctx);           /* (what it finds goes to the list's end, and has its turn) */
 		}
 	}
-	error = kernel_mount("ramfs", NULLVP, NULLVP, dir, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+	if (flash) {
+		/* kept: the data volume on the eMMC, made empty once from TWRP (shim/mkvar.ps1); what DIR had goes in the first time */
+		vnode_t vp = NULLVP;
+
+		error = kernel_mount("apfs", NULLVP, NULLVP, dir, __DECONST(char *, "/dev/emmcvar,rw"), 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+		kept = error == 0 && vnode_lookup(VAR "/hakios", 0, &vp, ctx) == 0;
+		if (vp != NULLVP) {
+			vnode_put(vp);
+		}
+		printf("var_ram: %s on the eMMC: error %d%s\n", dir, error, error ? ": in memory instead" : kept ? ", as it was left" : ", new");
+	}
+	if (error) {
+		error = kernel_mount("ramfs", NULLVP, NULLVP, dir, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+	}
 	if (error) {
 		printf("var_ram: the memory filesystem is not mounted: error %d\n", error);
 	}
 	for (struct entry *e = first, *next; e != NULL; e = next) {
 		next = e->next;
-		if (error == 0) {
+		if (error == 0 && !kept) {
 			int wrong = put(e->path, e->type, e->mode, e->uid, e->gid, e->data, e->size, ctx);
 
 			if (wrong) {
@@ -361,7 +375,7 @@ audio_plugin(vfs_context_t ctx)
 	const uint8_t *data = hakios_image_file("lib", "HakiosAudio", &size, NULL), *info = hakios_image_file("lib", "HakiosAudio.plist", &info_size, NULL);
 	int error;
 
-	if (data == NULL || info == NULL || memory_over(PLUGINS, ctx) != 0) {
+	if (data == NULL || info == NULL || memory_over(PLUGINS, false, ctx) != 0) {
 		return;
 	}
 	error = put(PLUGINS "/HakiosAudio.driver", VDIR, 0755, 0, 0, NULL, 0, ctx);
@@ -386,7 +400,18 @@ hakios_var_ram_init(void)
 	if (!PE_parse_boot_argn("var_ram", &enabled, sizeof(enabled)) || enabled != 1) {
 		return;
 	}
-	error = memory_over(VAR, ctx);
+	uint32_t on_flash = 0;
+
+	PE_parse_boot_argn("var_apfs", &on_flash, sizeof(on_flash));
+	error = memory_over(VAR, on_flash != 0, ctx);
+	if (error == 0 && on_flash != 0) {
+		int made_now = put(VAR "/hakios", VDIR, 0755, 0, 0, NULL, 0, ctx);
+
+		if (made_now != 0 && made_now != EEXIST) {
+			note("not made", VAR "/hakios", made_now);
+		}
+		(void)memory_over(VAR "/hakios", false, ctx);    /* (the libraries: new with every image) */
+	}
 	for (unsigned i = 0; error == 0 && i < sizeof(made) / sizeof(made[0]); i++) {
 		int wrong = put(made[i].path, made[i].text != NULL ? VREG : VDIR, made[i].mode, made[i].id, made[i].id, made[i].text,
 		    made[i].text != NULL ? (uint32_t)strlen(made[i].text) : 0, ctx);

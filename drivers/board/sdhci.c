@@ -2,6 +2,8 @@
  * The storage of the Galaxy Tab S2 (MSM8976), each as a block and a character device:
  *   /dev/emmc0  boot-args emmc_first=SECTOR emmc_sectors=COUNT: that part of the tablet's own eMMC, the partition given to
  *               Darwin. Nothing outside it can be read or written through here.
+ *   /dev/emmcvar  boot-arg var_apfs=1: the stretch of that part from 8 GB on, behind the system's container (7.1 GB): the data
+ *               volume, written by the kernel (var_ram.c, fs/apfs/apfs_rw.c). /dev/emmc0 ends where it begins.
  *   /dev/sd0    boot-arg sd=1: the whole microSD card.
  * The controllers and the cards: board/sdhci_card.h.
  */
@@ -50,8 +52,10 @@ static lck_mtx_t sd_lock;
 static struct slot slots[] = {
 	{ .name = "sd0", .clock = 0x43004 },
 	{ .name = "emmc0", .clock = 0x42004, .emmc = true },
+	{ .name = "emmcvar", .clock = 0x42004, .emmc = true },          /* (the same card, another stretch of it) */
 };
-#define SLOT_OF(dev)            (&slots[minor(dev) & 1])
+#define VAR_FIRST               (8ull << 30 >> 9)
+#define SLOT_OF(dev)            (&slots[MIN(minor(dev), 2)])
 /* shortcut: one lock for both cards, one transfer at a time; a lock and a `slot' each when both are busy at once */
 static int sd_bmajor = -1, sd_cmajor = -1;
 
@@ -297,6 +301,14 @@ sd_thread(void *parameter, __unused wait_result_t result)
 		there = devfs_make_node(makedev(sd_bmajor, unit), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0600, "%s", mine->name) != NULL &&
 		    devfs_make_node(makedev(sd_cmajor, unit), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0600, "%s", raw) != NULL;
 	}
+	if (there && mine == &slots[1] && slots[2].sectors != 0) {
+		slots[2].hc = mine->hc;
+		slots[2].core = mine->core;
+		slots[2].address = mine->address;
+		slots[2].ready = devfs_make_node(makedev(sd_bmajor, 2), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0600, "emmcvar") != NULL &&
+		    devfs_make_node(makedev(sd_cmajor, 2), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0600, "remmcvar") != NULL;
+		say("sd: /dev/emmcvar: %llu MB from sector %llu on\n", slots[2].sectors >> 11, slots[2].first);
+	}
 	mine->ready = there;
 	if (!there) {
 		say("sd: no /dev/%s\n", mine->name);
@@ -368,6 +380,13 @@ hakios_sdhci_init(void)
 	}
 	if (PE_parse_boot_argn("emmc_first", &slots[1].first, sizeof(slots[1].first)) &&
 	    PE_parse_boot_argn("emmc_sectors", &slots[1].sectors, sizeof(slots[1].sectors)) && slots[1].first != 0) {
+		uint32_t var = 0;
+
+		if (PE_parse_boot_argn("var_apfs", &var, sizeof(var)) && var != 0 && slots[1].sectors > 2 * VAR_FIRST && !slots[1].started) {
+			slots[2].first = slots[1].first + VAR_FIRST;
+			slots[2].sectors = slots[1].sectors - VAR_FIRST;
+			slots[1].sectors = VAR_FIRST;
+		}
 		slot_start(&slots[1], 0x07824900, 0x07824000);
 	}
 	if (PE_parse_boot_argn("sd", &enabled, sizeof(enabled)) && enabled) {
