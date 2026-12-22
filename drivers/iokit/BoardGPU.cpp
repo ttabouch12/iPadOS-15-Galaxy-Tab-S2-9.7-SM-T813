@@ -2056,7 +2056,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		ret = kIOReturnVMError;
 		goto out;
 	}
+	uint64_t t_in = mach_absolute_time(), t_lock, t_shown, t_push, t_ring, t_reap;
 	IOLockLock(gGPULock);
+	t_lock = mach_absolute_time();
 	/*
 	 * A surface this submission draws into that the display's driver is copying to the panel right now: waited for, the
 	 * lock let go meanwhile (MiniIOSurface shownReading). A copy takes some 10 ms at most; past GPU_SHOWN_WAIT_MS the
@@ -2103,7 +2105,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	 * has mapped, every time. The buffers made here need none of that, unless they are
 	 * ordinary memory (gpu_cached=1).
 	 */
-	began = mach_absolute_time();
+	t_shown = began = mach_absolute_time();
 	nanoseconds_to_absolutetime(GPU_PUSH_AGAIN_MS * NSEC_PER_MSEC, &again);
 	if (++fFlushes == 0) {
 		fFlushes = 1;
@@ -2207,7 +2209,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLockUnlock(gGPULock);
 		goto out;
 	}
+	t_push = mach_absolute_time();
 	request->fence = hakios_gpu_submit(addresses, words, count);
+	t_ring = mach_absolute_time();
 	/*
 	 * The ring is full and the core is not reading it: it has stopped. With gpu_recover=1 it is
 	 * reset and given this submission again -- after a reset the ring is empty, so there is
@@ -2265,7 +2269,13 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			}
 		}
 	}
+	t_reap = mach_absolute_time();
 	reap();
+	if (gpu_log && mach_absolute_time() - t_in > 19200 / 2) {        /* (over half a millisecond of its 19.2 MHz) */
+		hakios_tl("tl: S %u: %u buffers; lock %llu, shown %llu, cache %llu, ring %llu, note %llu, reap %llu us\n", request->fence,
+		    request->nr_bos, (t_lock - t_in) * 10 / 192, (t_shown - t_lock) * 10 / 192, (t_push - t_shown) * 10 / 192,
+		    (t_ring - t_push) * 10 / 192, (t_reap - t_ring) * 10 / 192, (mach_absolute_time() - t_reap) * 10 / 192);
+	}
 	if (fSubmits++ < 4) {
 		/* (addresses and words are only set up to `count`: with no command buffer among the commands, the first would be stack garbage) */
 		IOLog("HakiosGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,
