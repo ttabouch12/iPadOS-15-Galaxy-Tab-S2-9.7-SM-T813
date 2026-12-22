@@ -386,9 +386,19 @@ tour(void *after, __unused wait_result_t w)
 	delay_for_interval((uint32_t)(uintptr_t)after, NSEC_PER_SEC);
 	tour_home();
 	tour_home();
-	for (;;) {
+	uint32_t end = 0;
+
+	/* boot-arg tour_end=1: four times to and fro, then Control Center pulled down and left open (for the picture at the run's
+	 * end); 2: Settings, from the dock, instead */
+	PE_parse_boot_argn("tour_end", &end, sizeof(end));
+	for (unsigned i = 0; end == 0 || i < 4; i++) {
 		tour_swipe(52000, 30000, 10000, 30000);
 		tour_swipe(10000, 30000, 52000, 30000);
+	}
+	if (end == 1) {
+		tour_swipe(63000, 100, 60000, 30000);
+	} else if (end == 2) {
+		tour_swipe(38700, 60500, 38700, 60500);
 	}
 }
 
