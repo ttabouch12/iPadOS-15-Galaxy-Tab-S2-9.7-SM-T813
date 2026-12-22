@@ -1774,8 +1774,9 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 	if (!fScanoutOK || (fRecBase != NULL && gNative == 0) || fDiff || s == NULL || swapWord(swap, SWAP_SURFACE(0)) == 0) {
 		return NULL;
 	}
-	if (gT813 && gTurn) {
+	if (gT813 && (gTurn || fWidth < fPanelWidth)) {
 		/*
+		 * (Or, fb_native with fbscale= and glup=1: the frame is smaller than the panel, and the GPU has enlarged it.)
 		 * The Tab S2: the window server's frame is portrait and the panel landscape. The GL library (eagl.c, glturn) has the
 		 * GPU draw each frame turned into a surface of the panel's shape, made in one piece, and says which frame and which
 		 * surface through kern.hakios.fb_turned (the frame's id << 32 | the turned one's). That one is shown, the frame
@@ -1793,8 +1794,8 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 			return NULL;
 		}
 		*address = MiniIOSurfaceScanoutAddress(t);
-		if (*address == 0 || (*address & 63) != 0 || t->info.width != fPanelHeight || t->info.height != fPanelWidth ||
-		    t->info.bytesPerRow != fTurnRowBytes || !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
+		if (*address == 0 || (*address & 63) != 0 || t->info.width != (gTurn ? fPanelHeight : fPanelWidth) ||
+		    t->info.height != (gTurn ? fPanelWidth : fPanelHeight) || t->info.bytesPerRow != (gTurn ? fTurnRowBytes : fRowBytes) || !MiniIOSurfaceDrawn(t, SWAP_GPU_MS)) {
 			MiniIOSurfaceDrop(t);
 			return NULL;
 		}

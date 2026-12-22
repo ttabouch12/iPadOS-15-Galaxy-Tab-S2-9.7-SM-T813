@@ -593,6 +593,30 @@ exception_said(void *exception)
 	say("hakios: %s: exception %s: %s\n", getprogname(), text[0], text[1]);
 }
 
+/*
+ * SBRendererService (the wallpaper's and the blurred pictures' maker) puts the Metal device into a dictionary, and there is none:
+ * NSInvalidArgumentException, three times a start. Pairs without an object are left out there.
+ */
+static void *(*original_pairs)(void *, void *, void *const *, void *const *, unsigned long);
+
+static void *
+pairs(void *self, void *selector, void *const *objects, void *const *keys, unsigned long count)
+{
+	void *o[64], *k[64];
+	unsigned long n = 0;
+
+	if (count > 64) {
+		return original_pairs(self, selector, objects, keys, count);
+	}
+	for (unsigned long i = 0; i < count; i++) {
+		if (objects[i] != NULL && keys[i] != NULL) {
+			o[n] = objects[i];
+			k[n++] = keys[i];
+		}
+	}
+	return original_pairs(self, selector, o, k, n);
+}
+
 static void
 program_start(void)
 {
@@ -604,6 +628,14 @@ program_start(void)
 		method_setImplementation(method, (void *)ci_init);
 	}
 	objc_setUncaughtExceptionHandler(exception_said);
+	if (strcmp(getprogname(), "SBRendererService") == 0) {
+		class = objc_getClass("__NSPlaceholderDictionary");
+		method = class ? class_getInstanceMethod(class, sel_registerName("initWithObjects:forKeys:count:")) : NULL;
+		if (method != NULL) {
+			original_pairs = (void *(*)(void *, void *, void *const *, void *const *, unsigned long))method_getImplementation(method);
+			method_setImplementation(method, (void *)pairs);
+		}
+	}
 }
 
 __attribute__((constructor))

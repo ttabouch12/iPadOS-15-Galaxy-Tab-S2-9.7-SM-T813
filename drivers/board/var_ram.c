@@ -588,6 +588,10 @@ hakios_var_ram_init(void)
 		(void)memory_over(VAR "/hakios", false, ctx);    /* (the libraries: new with every image) */
 	}
 	for (unsigned i = 0; error == 0 && i < sizeof(made) / sizeof(made[0]); i++) {
+		/* (a kept volume has the list of an earlier kernel, or launchd's own of it) */
+		if (strnstr(made[i].path, "disabled.plist", MAXPATHLEN) != NULL) {
+			(void)unlink1(ctx, NULLVP, CAST_USER_ADDR_T(made[i].path), UIO_SYSSPACE, 0);
+		}
 		int wrong = put(made[i].path, made[i].text != NULL ? VREG : VDIR, made[i].mode, made[i].id, made[i].id, made[i].text,
 		    made[i].text != NULL ? (uint32_t)strlen(made[i].text) : 0, ctx);
 

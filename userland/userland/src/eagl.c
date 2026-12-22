@@ -851,9 +851,10 @@ surface_to_texture(struct eagl *e, struct image *image)
  * other way (seen on the tablet, not here). */
 #define TURN_SURFACES 3
 static unsigned turn_mode;
+#define TURN_UP         0x100
 static struct {
 	IOSurfaceRef surface[TURN_SURFACES];
-	GLuint texture[TURN_SURFACES], framebuffer[TURN_SURFACES], program, vao;
+	GLuint texture[TURN_SURFACES], framebuffer[TURN_SURFACES], program, vao, sampler;
 	GLint flips_at, source_at;
 	unsigned next;
 	bool failed;
@@ -865,6 +866,13 @@ static const char turn_fs[] =
     "#version 300 es\nprecision highp float;precision highp int;uniform highp sampler2D s;uniform ivec2 m;out vec4 o;"
     "void main(){ivec2 f=ivec2(gl_FragCoord.xy);int r=f.y,c=f.x;ivec2 z=textureSize(s,0);"
     "if((m.x&2)!=0)r=z.x-1-r;if((m.x&4)!=0)c=z.y-1-c;o=texelFetch(s,ivec2(z.x-1-r,c),0);}\n";
+
+/* enlarged: between the four texels around, and a little of what the neighbours lack added back (text stays readable) */
+static const char up_fs[] =
+    "#version 300 es\nprecision highp float;uniform highp sampler2D s;uniform ivec2 m;out vec4 o;"
+    "void main(){vec2 d=1.0/vec2(textureSize(s,0));vec2 p=gl_FragCoord.xy/vec2(2048.0,1536.0);vec3 c=texture(s,p).rgb;"
+    "vec3 n=texture(s,p+vec2(d.x,0.0)).rgb+texture(s,p-vec2(d.x,0.0)).rgb+texture(s,p+vec2(0.0,d.y)).rgb+texture(s,p-vec2(0.0,d.y)).rgb;"
+    "o=vec4(clamp(c+(c*4.0-n)*0.12*float(1+(m.x&1)*0),0.0,1.0),1.0);}\n";
 
 static GLuint
 turn_shader(GLenum kind, const char *source)
@@ -930,7 +938,7 @@ turn_ready(struct eagl *e, int width, int height)
 	}
 	glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
 	glBindFramebuffer(GL_FRAMEBUFFER, e->framebuffer);
-	GLuint vs = turn_shader(0x8B31 /* GL_VERTEX_SHADER */, turn_vs), fs = turn_shader(0x8B30 /* GL_FRAGMENT_SHADER */, turn_fs);
+	GLuint vs = turn_shader(0x8B31 /* GL_VERTEX_SHADER */, turn_vs), fs = turn_shader(0x8B30 /* GL_FRAGMENT_SHADER */, turn_mode & TURN_UP ? up_fs : turn_fs);
 	GLint linked = 0;
 
 	if (vs == 0 || fs == 0) {
@@ -949,6 +957,11 @@ turn_ready(struct eagl *e, int width, int height)
 	turn.source_at = glGetUniformLocation(turn.program, "s");
 	turn.flips_at = glGetUniformLocation(turn.program, "m");
 	glGenVertexArrays(1, &turn.vao);
+	glGenSamplers(1, &turn.sampler);
+	glSamplerParameteri(turn.sampler, 0x2801 /* GL_TEXTURE_MIN_FILTER */, 0x2601 /* GL_LINEAR */);
+	glSamplerParameteri(turn.sampler, 0x2800 /* GL_TEXTURE_MAG_FILTER */, 0x2601);
+	glSamplerParameteri(turn.sampler, 0x2802 /* GL_TEXTURE_WRAP_S */, 0x812F /* GL_CLAMP_TO_EDGE */);
+	glSamplerParameteri(turn.sampler, 0x2803 /* GL_TEXTURE_WRAP_T */, 0x812F);
 	turn.failed = false;
 	say("hakios-gl: glturn: frames turned by the GPU into IOSurfaces %u %u %u, shown by the display controller as they are\n",
 	    IOSurfaceGetID(turn.surface[0]), IOSurfaceGetID(turn.surface[1]), IOSurfaceGetID(turn.surface[2]));
@@ -959,12 +972,16 @@ turn_ready(struct eagl *e, int width, int height)
 static void
 turn_frame(struct eagl *e, struct image *image)
 {
-	GLint program = 0, read = 0, draw = 0, vao = 0, active = 0, texture = 0, viewport[4];
+	GLint program = 0, read = 0, draw = 0, vao = 0, active = 0, texture = 0, sampler = 0, viewport[4];
 	GLboolean blend, scissor, depth, cull, stencil;
 	unsigned i;
 	uint64_t told;
 
-	if (!turn_mode || image->width != 1536 || image->height != 2048 || !turn_ready(e, image->width, image->height)) {
+	/* (boot-arg glup=1, for fb_native's frames drawn smaller, fbscale=: enlarged to the panel here instead of turned) */
+	const bool up = (turn_mode & TURN_UP) != 0;
+
+	if (!turn_mode || (up ? image->width * 3 != image->height * 4 || image->width >= 2048 || image->width < 1024 :
+	    image->width != 1536 || image->height != 2048) || !turn_ready(e, 1536, 2048)) {
 		return;
 	}
 	i = turn.next++ % TURN_SURFACES;
@@ -978,16 +995,23 @@ turn_frame(struct eagl *e, struct image *image)
 	stencil = glIsEnabled(0x0B90);
 	glActiveTexture(0x84C0 /* GL_TEXTURE0 */);
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	glGetIntegerv(0x8919 /* GL_SAMPLER_BINDING */, &sampler);
 	glDisable(0x0BE2); glDisable(0x0C11); glDisable(0x0B71); glDisable(0x0B44); glDisable(0x0B90);
 	glBindFramebuffer(GL_FRAMEBUFFER, turn.framebuffer[i]);
-	glViewport(0, 0, image->height, image->width);
+	glViewport(0, 0, 2048, 1536);
 	glUseProgram(turn.program);
 	glBindVertexArray(turn.vao);
 	glBindTexture(GL_TEXTURE_2D, image->texture);
+	if (up) {
+		glBindSampler(0, turn.sampler);
+	}
 	glUniform1i(turn.source_at, 0);
 	glUniform2i(turn.flips_at, (GLint)turn_mode, 0);
 	glDrawArrays(0x0004 /* GL_TRIANGLES */, 0, 3);
 	/* back as CoreAnimation had it */
+	if (up) {
+		glBindSampler(0, (GLuint)sampler);
+	}
 	glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
 	glActiveTexture((GLenum)active);
 	glBindVertexArray((GLuint)vao);
@@ -4827,7 +4851,7 @@ install(void)
 		{
 			const char *g = strstr(arguments, "glturn=");
 
-			turn_mode = g != NULL ? (unsigned)strtoul(g + 7, NULL, 0) : 0;
+			turn_mode = g != NULL ? (unsigned)strtoul(g + 7, NULL, 0) : strstr(arguments, "glup=1") != NULL ? TURN_UP : 0;
 		}
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
