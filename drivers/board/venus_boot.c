@@ -437,8 +437,13 @@ hfi_next(unsigned ms)
 			wr(vidc + VIDC_WRAPPER + 0x14, status);
 		}
 		while ((n = hfi_receive(2, msg, 255)) != 0) {
+			char *text = (char *)&msg[6];           /* (size, type, kind, length, time; hfi_msg_sys_debug_pkt) */
+
 			msg[n] = 0;
-			say("venus: debug: %.200s\n", n > 4 ? (const char *)&msg[4] : "(short)");
+			for (char *c = text; n > 6 && *c != 0; c++) {
+				*c = *c == '\n' || *c == '\r' ? ' ' : *c;
+			}
+			say("venus: debug: %.300s\n", n > 6 ? text : "(short)");
 		}
 		if ((n = hfi_receive(1, msg, 255)) != 0) {
 			msg[n] = 0;
