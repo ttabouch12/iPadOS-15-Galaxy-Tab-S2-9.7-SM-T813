@@ -948,7 +948,7 @@ a72_guard(void *argument, __unused wait_result_t result)
 	 * a level is not used from this temperature on. (Until 22.12.2026 102, 95 and 90 degrees: every run peaked at 95 to 103, and
 	 * the firmware pulls its reset at 105 -- a join of a Wi-Fi network on top of that ended one so.)
 	 */
-	static const int over[A72_LEVELS] = { 2000, 820, 760, 700 };
+	static const int over[A72_LEVELS] = { 2000, 900, 800, 740 };
 	unsigned hot = 0;
 	const unsigned most = (unsigned)(uintptr_t)argument;
 	unsigned at = 1, cap = most, ticks = 0, changes = 0, high = 0, all = 0, failed = 0;
@@ -972,7 +972,7 @@ a72_guard(void *argument, __unused wait_result_t result)
 				cap++;
 			}
 		}
-		if (want == 1 && t >= 650) {
+		if (want == 1 && t >= 600) {
 			want = 0;                       /* nobody waits for anything: warm is enough */
 		}
 		if (t >= 1000) {

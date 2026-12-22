@@ -458,6 +458,29 @@ setup_skip(void)
 }
 
 /*
+ * In SpringBoard: light text over the wallpaper (icon labels, clock, status bar), as an iPad has over the wallpaper it comes with. Here
+ * what works out a wallpaper's brightness (SBRendererService) ends without a Metal device, and since the data volume lasts what was
+ * made of that stays too: dark text, purple where it takes its colour from what is behind it.
+ */
+extern void *objc_msgSend(void);
+
+static void *
+light_text(__unused void *self, __unused void *selector, __unused long variant)
+{
+	return ((void *(*)(void *, void *, long))objc_msgSend)(objc_getClass("_UILegibilitySettings"),
+	           sel_registerName("sharedInstanceForStyle:"), 1);
+}
+
+static void
+light_text_start(void)
+{
+	replace("SBWallpaperController", "legibilitySettingsForVariant:", (void *)light_text);
+	replace("SBWallpaperViewController", "legibilitySettingsForVariant:", (void *)light_text);
+	replace("SBWallpaperLegibilitySettingsProvider", "legibilitySettings", (void *)light_text);
+	replace("SBFWallpaperView", "legibilitySettings", (void *)light_text);
+}
+
+/*
  * An OpenGL ES library for CoreAnimation (userland/userland/src/eagl.c, Mesa behind it), where the kernel has put one and has
  * a GPU (the service HakiosGPU), or with boot-arg gl=1 (Mesa's software driver: for QEMU); gl=0: never. Without a Metal
  * device CA::WindowServer::EAGLServer::renderer() makes an EAGLContext, which the library stands behind, if CoreAnimation
@@ -532,5 +555,6 @@ touch15_init(void)
 	} else if (name != NULL && strcmp(name, "SpringBoard") == 0) {
 		idle_timer_start();
 		setup_skip();
+		light_text_start();
 	}
 }
