@@ -266,9 +266,8 @@ download(const char *name, const uint8_t address[6], bool fast)
 				int got = tabs2_receive(event, sizeof(event), 50);
 
 				answer = got > 0 ? bt_qca_segment_answer(event, (unsigned)got) : 0;
-				if (got != 0 && answer <= 0) {
-					say("bt: piece %u: %d: %02x %02x %02x %02x %02x %02x %02x %02x\n", i, got, event[0], event[1], event[2], event[3],
-					    event[4], event[5], event[6], event[7]);
+				if (got >= 6 && event[1] == 0xff && event[3] == 0 && event[4] == 4) {
+					answer = event[5] == 0 ? 1 : -1;        /* (this one names the request by 4) */
 				}
 			}
 			if (answer <= 0) {
