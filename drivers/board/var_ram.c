@@ -313,25 +313,19 @@ graphics_library(vfs_context_t ctx)
 	}
 }
 
-void hakios_var_ram_init(void);
-
-void
-hakios_var_ram_init(void)
+/* a memory filesystem over DIR of the read-only system, with what DIR had in it */
+static int
+memory_over(const char *dir, vfs_context_t ctx)
 {
-	vfs_context_t ctx = vfs_context_kernel();
-	uint32_t enabled = 0;
 	int error;
 
-	if (!PE_parse_boot_argn("var_ram", &enabled, sizeof(enabled)) || enabled != 1) {
-		return;
-	}
-	take_directory(VAR, ctx);
+	take_directory(dir, ctx);
 	for (struct entry *e = first; e != NULL; e = e->next) {
 		if (e->type == VDIR) {
 			take_directory(e->path, ctx);           /* (what it finds goes to the list's end, and has its turn) */
 		}
 	}
-	error = kernel_mount("ramfs", NULLVP, NULLVP, VAR, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
+	error = kernel_mount("ramfs", NULLVP, NULLVP, dir, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
 	if (error) {
 		printf("var_ram: the memory filesystem is not mounted: error %d\n", error);
 	}
@@ -350,6 +344,44 @@ hakios_var_ram_init(void)
 		kfree_type(struct entry, e);
 	}
 	first = last = NULL;
+	return error;
+}
+
+/* the audio server's output device (components/audio): a plug-in beside Apple's own; without it in the image nothing changes */
+#define PLUGINS         "/System/Library/Audio/Plug-Ins/HAL"
+static void
+audio_plugin(vfs_context_t ctx)
+{
+	uint64_t size = 0, info_size = 0;
+	const uint8_t *data = hakios_image_file("lib", "HakiosAudio", &size, NULL), *info = hakios_image_file("lib", "HakiosAudio.plist", &info_size, NULL);
+	int error;
+
+	if (data == NULL || info == NULL || memory_over(PLUGINS, ctx) != 0) {
+		return;
+	}
+	error = put(PLUGINS "/HakiosAudio.driver", VDIR, 0755, 0, 0, NULL, 0, ctx);
+	if (error == 0) {
+		error = put(PLUGINS "/HakiosAudio.driver/HakiosAudio", VREG, 0755, 0, 0, (const char *)data, (uint32_t)size, ctx);
+	}
+	if (error == 0) {
+		error = put(PLUGINS "/HakiosAudio.driver/Info.plist", VREG, 0644, 0, 0, (const char *)info, (uint32_t)info_size, ctx);
+	}
+	printf("var_ram: the audio server's plug-in: error %d\n", error);
+}
+
+void hakios_var_ram_init(void);
+
+void
+hakios_var_ram_init(void)
+{
+	vfs_context_t ctx = vfs_context_kernel();
+	uint32_t enabled = 0;
+	int error;
+
+	if (!PE_parse_boot_argn("var_ram", &enabled, sizeof(enabled)) || enabled != 1) {
+		return;
+	}
+	error = memory_over(VAR, ctx);
 	for (unsigned i = 0; error == 0 && i < sizeof(made) / sizeof(made[0]); i++) {
 		int wrong = put(made[i].path, made[i].text != NULL ? VREG : VDIR, made[i].mode, made[i].id, made[i].id, made[i].text,
 		    made[i].text != NULL ? (uint32_t)strlen(made[i].text) : 0, ctx);
@@ -364,6 +396,7 @@ hakios_var_ram_init(void)
 	if (error == 0) {
 		touch_library(ctx);
 		graphics_library(ctx);
+		audio_plugin(ctx);
 	}
 	printf("var_ram: " VAR " in memory: %u names of the template, %u failures\n", counted, failures);
 }

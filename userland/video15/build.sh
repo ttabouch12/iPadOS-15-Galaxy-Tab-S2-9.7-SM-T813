@@ -7,3 +7,6 @@ ioscc -O2 -Wall -dynamiclib -install_name /private/var/hakios/libhakios-video15.
 # the brightness slider and switch, to the kernel's hw.backlight (components/brightness)
 ioscc -O2 -Wall -dynamiclib -install_name /private/var/hakios/libhakios-brightness.dylib -framework CoreFoundation -lobjc \
 	-o /root/ios/gl/out/libhakios-brightness.dylib ../../components/brightness/inject_brightness.c
+# the audio server's output device, to /dev/hakios-audio (components/audio)
+ioscc -O2 -Wall -bundle -framework CoreFoundation -o /root/ios/gl/out/HakiosAudio ../../components/audio/audio_plugin.c
+cp ../../components/audio/audio_plugin.plist /root/ios/gl/out/HakiosAudio.plist
