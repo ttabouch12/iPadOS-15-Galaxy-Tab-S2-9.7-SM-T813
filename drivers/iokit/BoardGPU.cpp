@@ -2160,7 +2160,18 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		if (b->kernel == NULL) {
 			continue;               /* (a buffer of no kernel mapping: write-combined for the program, nothing cached) */
 		}
-		hakios_gpu_to_memory(b->kernel, b->flushSize ? b->flushSize : b->size);
+		{
+			uint64_t t0 = mach_absolute_time(), us;
+
+			hakios_gpu_to_memory(b->kernel, b->flushSize ? b->flushSize : b->size);
+			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &us);
+			if (gpu_log && us > 200 * NSEC_PER_USEC) {
+				hakios_tl("tl: F %llu KB in %llu us: surface %u %ux%u, seen %d, host %d, flags %#x\n",
+				    (b->flushSize ? b->flushSize : b->size) >> 10, us / 1000, b->surface != NULL ? b->surface->sid : 0,
+				    b->surface != NULL ? b->surface->info.width : 0, b->surface != NULL ? b->surface->info.height : 0, b->seen,
+				    (b->flags & GPU_BUFFER_HOST) != 0, bos[i].flags);
+			}
+		}
 		gGPUStat.flushed += b->flushSize ? b->flushSize : b->size;
 	}
 	hakios_gpu_to_memory(NULL, 0);                 /* (and what was written last is in memory: a barrier) */
