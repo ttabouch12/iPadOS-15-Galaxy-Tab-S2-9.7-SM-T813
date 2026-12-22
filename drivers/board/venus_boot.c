@@ -698,7 +698,6 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
  */
 
 #define V_OUT_MOST      32u
-extern void InvalidatePoC_DcacheRegion(vm_offset_t va, size_t length);
 extern vm_offset_t io_map(vm_map_offset_t phys_addr, vm_size_t size, unsigned int flags, vm_prot_t prot, bool unmappable);
 
 static LCK_GRP_DECLARE(video_group, "hakios-video");
@@ -846,7 +845,7 @@ video_copy(uint32_t i, const struct hakios_video_decode *d)
 	const vm_offset_t from = v.cached + (v.out[i] - FILM_PLACE);
 	int error = 0;
 
-	InvalidatePoC_DcacheRegion(from, v.stride * v.rows * 3 / 2);
+	FlushPoC_DcacheRegion(from, v.stride * v.rows * 3 / 2);
 	for (unsigned plane = 0; plane < 2 && error == 0; plane++) {
 		const vm_offset_t rows = from + (plane ? (uint64_t)v.stride * v.rows : 0);
 		const user_addr_t to = plane ? d->uv : d->y;
