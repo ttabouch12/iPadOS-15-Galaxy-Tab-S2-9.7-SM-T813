@@ -444,7 +444,7 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
 	if (!answer.come) {
 		say("snd: %s (%#x): NO ANSWER\n", what, opcode);
 	} else if (answer.opcode == BASIC_RESULT) {
-		say("snd: %s: %s\n", what, hakios_apr_status_name(answer.words[1]));
+		say("snd: %s: %s (%#x: %#x)\n", what, hakios_apr_status_name(answer.words[1]), answer.words[0], answer.words[1]);
 		good = answer.words[1] == 0 && wanted == 0;
 	} else {
 		say("snd: %s: %#x: %#x %#x\n", what, answer.opcode, answer.words[0], answer.words[1]);
@@ -492,7 +492,12 @@ port_on(void)
 	    { 1, 16, 2 /* the second data line: qcom,msm-mi2s-rx-lines */, 0, 1, RATE, 0, 0 };
 	uint16_t start[2] = { PORT, 0 };
 
-	return port_param("the I2S port's bit clock, 1.536 MHz", 0x00010238, &clock, sizeof(clock)) &&
+	/* (Samsung's kernel asks the first way; the second is the same clock by its number, QUAD_MI2S_IBIT) */
+	struct { uint32_t bytes, low, high, handle, module, param; uint16_t size, reserved; uint32_t version, id, hz; uint16_t how, root; uint32_t on; }
+	    __attribute__((packed)) set = { 32, 0, 0, 0, 0x0001028f, 0x00010290, 20, 0, 1, 0x106, RATE * 32, 1, 0, 1 };
+
+	return (port_param("the I2S port's bit clock, 1.536 MHz", 0x00010238, &clock, sizeof(clock)) ||
+	           command("the bit clock, the other way", SVC_AFE, 0, 0x000100f3, &set, sizeof(set), 0)) &&
 	       port_param("the I2S port: 2 channels of 16 bits, 48 kHz", 0x0001020d, &i2s, sizeof(i2s)) &&
 	       command("the I2S port, started", SVC_AFE, 0, 0x000100e5, start, sizeof(start), 0);
 }
