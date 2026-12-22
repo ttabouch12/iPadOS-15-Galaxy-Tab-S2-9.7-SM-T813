@@ -32,6 +32,9 @@
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 
+extern "C" {
+#include "../../bsd/dev/board/board.h"
+}
 #include "MiniIOSurface.h"
 
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
@@ -887,7 +890,9 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		OSString * region = OSDynamicCast(OSString, props->getObject("IOSurfaceMemoryRegion"));
 
 		proc_selfname(who, sizeof(who));
-		if (strcmp(who, "backboardd") == 0 && region != NULL && region->isEqualTo("PurpleGfxMem")) {
+		/* (iOS 15's window server makes the first of its two frames without the region: on the Tab S2 any of its does) */
+		if (strcmp(who, "backboardd") == 0 && ((region != NULL && region->isEqualTo("PurpleGfxMem")) ||
+		    hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976))) {
 			IOLockLock(gScanoutLock);
 			for (unsigned i = 0; i < SCANOUT_SLOTS; i++) {
 				/* (a piece whose last holder has let go since its surface did) */
