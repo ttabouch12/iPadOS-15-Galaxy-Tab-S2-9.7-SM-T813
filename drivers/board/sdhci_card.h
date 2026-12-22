@@ -8,8 +8,8 @@
  *
  * Registers: the SD Host Controller specification 3.0; the wrapper's and the clock's, Linux's sdhci-msm.c and
  * gcc-msm8976.c. (Through the controller's buffer, word by word, a read came to 1.3 MB/s: a
- * register costs 3 us on this bus.) shortcut: 50 MHz, some 20 MB/s for the card and 40 for the eMMC; SDR104 and HS200 when
- * that is too slow.
+ * register costs 3 us on this bus.) shortcut: 50 MHz, some 20 MB/s, for the microSD card; SDR104 when that is
+ * too slow. The eMMC runs at 178 MHz (emmc_fast()).
  */
 
 struct slot {
@@ -129,11 +129,12 @@ set_clock(uint32_t source, uint32_t divider, uint32_t m, uint32_t n)
 }
 
 static unsigned errors_said;
+static bool errors_expected;            /* (while the reading point is looked for) */
 
 static bool
 failed(const char *what, uint32_t index, uint32_t argument)
 {
-	if (errors_said++ < 12) {
+	if (!errors_expected && errors_said++ < 12) {
 		say("sd: %s: command %u (0x%x): %s: status 0x%x, present 0x%x\n", slot->name, index, argument, what, r32(STATUS), r32(PRESENT));
 	}
 	(void)reset(6);
@@ -315,6 +316,198 @@ emmc_switch(uint32_t index, uint32_t value)
 	       !(r32(RESPONSE) & 1u << 7);
 }
 
+/*
+ * HS200: 178 MHz, eight bits. What comes back arrives at a moment of its own within a clock, so the controller's delay line
+ * is run and a known block (CMD21) read at each of its 16 points; the middle of the longest stretch that reads is taken
+ * (Linux's sdhci-msm.c: msm_init_cm_dll, msm_config_cm_dll_phase). Anything that does not work: 50 MHz as before.
+ */
+#define DLL_CONFIG              (hc + 0x100)
+#define DLL_STATUS              (hc + 0x108)
+#define DLL_CONFIG_2            (hc + 0x1b4)
+#define DLL(bit)                (1u << (bit))
+
+static void
+dll(uint32_t clear, uint32_t set)
+{
+	w32(DLL_CONFIG, (r32(DLL_CONFIG) & ~clear) | set);
+}
+
+static bool
+dll_start(void)
+{
+	const bool newer = (r32(core + 0x50) >> 28) == 1 && (r32(core + 0x50) & 0xffff) >= 0x42;
+
+	w32(hc + 0x10c, r32(hc + 0x10c) & ~DLL(1));             /* no saving of the clock meanwhile */
+	if (newer) {
+		dll(DLL(18), 0);
+		w32(DLL_CONFIG_2, r32(DLL_CONFIG_2) | DLL(21));
+	}
+	dll(0, DLL(30));
+	dll(0, DLL(29));
+	dll(7u << 24, 6u << 24);                                /* (175 to 187 MHz) */
+	if (newer) {
+		uint32_t cycles = r32(DLL_CONFIG_2) & DLL(18) ? 74 : 37;       /* 178 MHz * 8, or 4, / 19.2 MHz */
+
+		spin_us(5);
+		w32(DLL_CONFIG_2, (r32(DLL_CONFIG_2) & ~(0xffu << 10)) | cycles << 10);
+		spin_us(5);
+	}
+	dll(DLL(30), 0);
+	dll(DLL(29), 0);
+	if (newer) {
+		dll(7u << 24, 6u << 24);
+		w32(DLL_CONFIG_2, r32(DLL_CONFIG_2) & ~DLL(21));
+	}
+	dll(0, DLL(16));
+	dll(0, DLL(18));
+	for (unsigned i = 0; i < 100; i++) {
+		if (r32(DLL_STATUS) & DLL(7)) {
+			return true;
+		}
+		spin_us(1);
+	}
+	say("sd: the delay line does not lock (0x%x, version 0x%x)\n", r32(DLL_STATUS), r32(core + 0x50));
+	return false;
+}
+
+static void
+dll_point(unsigned point)
+{
+	static const uint8_t grey[16] = { 0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 15, 14, 10, 11, 9, 8 };
+
+	dll(DLL(17) | DLL(18), 0);
+	dll(0, DLL(19) | DLL(16));
+	spin_us(5);
+	dll(0xfu << 20, (uint32_t)grey[point] << 20);
+	dll(0, DLL(18));
+	spin_us(5);
+	dll(0, DLL(17));
+	dll(DLL(19), 0);
+}
+
+static bool
+emmc_fast(const uint8_t *known)
+{
+	static uint8_t block[512] __attribute__((aligned(64)));
+	uint32_t good = 0;
+	unsigned best = 0, best_length = 0;
+
+	if (!(known[196] & 0x10) || !emmc_switch(183, 2) || !emmc_switch(185, 2)) {
+		return false;                   /* (EXT_CSD's DEVICE_TYPE: HS200 at 1.8 V) */
+	}
+	w8(HOST_CONTROL, 0x20 | 4);
+	w16(hc + 0x3e, (uint16_t)((r16(hc + 0x3e) & ~7) | 3 | 8));     /* SDR104's timing; 1.8 V */
+	answer_power();
+	answer_power();
+	if (!set_clock(1, 8, 0, 0) || !dll_start()) {
+		return false;
+	}
+	errors_expected = true;
+	for (unsigned point = 0; point < 16; point++) {
+		unsigned ok = 0;
+
+		dll_point(point);
+		while (ok < 3 && transfer(21, 0, block, 128, 1, false) && block[0] == 0xff && block[1] == 0xff) {
+			ok++;
+		}
+		if (ok == 3) {
+			good |= 1u << point;
+		} else {
+			(void)command(13, slot->address, R1, 0);
+		}
+	}
+	for (unsigned from = 0; from < 16; from++) {            /* (a stretch may go on from the last point to the first) */
+		unsigned n = 0;
+
+		while (n < 16 && good >> ((from + n) & 15) & 1) {
+			n++;
+		}
+		if (n > best_length) {
+			best_length = n;
+			best = from;
+		}
+	}
+	if (best_length >= 4) {
+		dll_point((best + best_length / 2) & 15);
+		for (unsigned i = 0; i < 64 && best_length != 0; i++) {
+			if (!transfer(8, 0, block, 512, 1, false) || block[212] != known[212] || block[213] != known[213] ||
+			    block[196] != known[196]) {
+				best_length = 0;
+			}
+		}
+	}
+	if (best_length >= 4) {
+		/* writing as well: 32 KB, eight times, at the very end of the one partition that is this port's */
+		static uint8_t page[32768] __attribute__((aligned(4096)));
+		uint64_t first = 0, count = 0;
+
+		if (!PE_parse_boot_argn("emmc_first", &first, sizeof(first)) || !PE_parse_boot_argn("emmc_sectors", &count, sizeof(count)) ||
+		    count < 65536) {
+			best_length = 0;
+		}
+		for (unsigned i = 0; i < 8 && best_length != 0; i++) {
+			const uint32_t at = (uint32_t)(first + count - 128), seed = 0x9e3779b9u * (i + 1) + (uint32_t)now_us();
+			uint32_t *words = (uint32_t *)page;
+
+			for (unsigned k = 0; k < sizeof(page) / 4; k++) {
+				words[k] = k % 8 < 4 ? seed * (k + 1) : (k & 1 ? 0 : ~0u);
+			}
+			if (!transfer(25, at, page, 512, 64, true)) {
+				best_length = 0;
+				break;
+			}
+			bzero(page, sizeof(page));
+			if (!transfer(18, at, page, 512, 64, false)) {
+				best_length = 0;
+				break;
+			}
+			for (unsigned k = 0; k < sizeof(page) / 4; k++) {
+				if (words[k] != (k % 8 < 4 ? seed * (k + 1) : (k & 1 ? 0 : ~0u))) {
+					best_length = 0;
+					break;
+				}
+			}
+		}
+	}
+	if (best_length >= 4) {
+		/* writing as well: 32 KB, eight times, at the very end of the one partition that is this port's */
+		static uint8_t page[32768] __attribute__((aligned(4096)));
+		uint64_t first = 0, count = 0;
+
+		if (!PE_parse_boot_argn("emmc_first", &first, sizeof(first)) || !PE_parse_boot_argn("emmc_sectors", &count, sizeof(count)) ||
+		    count < 65536) {
+			best_length = 0;
+		}
+		for (unsigned i = 0; i < 8 && best_length != 0; i++) {
+			const uint32_t at = (uint32_t)(first + count - 128), seed = 0x9e3779b9u * (i + 1) + (uint32_t)now_us();
+			uint32_t *words = (uint32_t *)page;
+
+			for (unsigned k = 0; k < sizeof(page) / 4; k++) {
+				words[k] = k % 8 < 4 ? seed * (k + 1) : (k & 1 ? 0 : ~0u);
+			}
+			if (!transfer(25, at, page, 512, 64, true)) {
+				best_length = 0;
+				break;
+			}
+			bzero(page, sizeof(page));
+			if (!transfer(18, at, page, 512, 64, false)) {
+				best_length = 0;
+				break;
+			}
+			for (unsigned k = 0; k < sizeof(page) / 4; k++) {
+				if (words[k] != (k % 8 < 4 ? seed * (k + 1) : (k & 1 ? 0 : ~0u))) {
+					best_length = 0;
+					break;
+				}
+			}
+		}
+	}
+	errors_expected = false;
+	say("sd: eMMC at 178 MHz: points that read 0x%x, taken %u of %u%s\n", good, (best + best_length / 2) & 15, best_length,
+	    best_length >= 4 ? "" : ": NOT USED");
+	return best_length >= 4;
+}
+
 static bool
 emmc_start(uint64_t *sectors)
 {
@@ -336,6 +529,19 @@ emmc_start(uint64_t *sectors)
 		return false;
 	}
 	*sectors = ext_csd[212] | ext_csd[213] << 8 | ext_csd[214] << 16 | (uint64_t)ext_csd[215] << 24;
+	uint32_t fast = 1;
+
+	PE_parse_boot_argn("emmc_fast", &fast, sizeof(fast));
+	if (fast != 0) {
+		if (emmc_fast(ext_csd)) {
+			goto ready;
+		}
+		w16(hc + 0x3e, (uint16_t)((r16(hc + 0x3e) & ~7) | 8));
+		dll(DLL(16) | DLL(17) | DLL(18), DLL(30) | DLL(29));
+		if (!set_clock(1, 31, 1, 2)) {
+			return false;
+		}
+	}
 	if (emmc_switch(185, 1) && emmc_switch(183, 2)) {       /* high speed, 8 bits */
 		w8(HOST_CONTROL, 0x20 | 4);
 		if (!set_clock(1, 31, 0, 0)) {                  /* 50 MHz */
@@ -344,6 +550,8 @@ emmc_start(uint64_t *sectors)
 	} else {
 		say("sd: the eMMC stays slow\n");
 	}
+ ready:
+ ready:
 	say("sd: eMMC, %llu sectors (%llu MB), revision %u\n", *sectors, *sectors >> 11, ext_csd[192]);
 	return true;
 }
