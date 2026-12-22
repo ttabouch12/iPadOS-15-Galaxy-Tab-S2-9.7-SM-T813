@@ -699,6 +699,7 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 
 #define V_OUT_MOST      32u
 extern void InvalidatePoC_DcacheRegion(vm_offset_t va, size_t length);
+extern vm_offset_t io_map(vm_map_offset_t phys_addr, vm_size_t size, unsigned int flags, vm_prot_t prot, bool unmappable);
 
 static LCK_GRP_DECLARE(video_group, "hakios-video");
 static LCK_MTX_DECLARE(video_lock, &video_group);
@@ -725,7 +726,7 @@ static void
 video_stop(void)
 {
 	static const struct { uint32_t send, done; } steps[] = {
-		{ 0x211003, 0x221003 }, { 0x21100c, 0x22100c }, { 0x10008, 0x20007 },   /* stop, release resources, session end */
+		{ 0x211003, 0x221003 }, { 0x21100c, 0x22100a }, { 0x10008, 0x20007 },   /* stop, release resources, session end */
 	};
 
 	if (!v.running) {
