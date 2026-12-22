@@ -32,6 +32,7 @@ static vm_offset_t tlmm;
 #include "i2c_gpio.h"
 
 void hakios_battery_guard_init(void);
+extern void hakios_als_report(uint32_t millilux, const char *source);      /* backlight.c */
 
 #define BATTERY_LOW_MV          3500
 #define FG_ADDRESS              0x71
@@ -306,6 +307,62 @@ guard(void *limit_mv, __unused wait_result_t w)
 	}
 }
 
+/*
+ * The light sensor, a CS5032 (red, green, blue and all light; Samsung's drivers/iio/light/cs5032.c: its registers, its order and its
+ * sum for lux), for the backlight's automatic brightness (backlight.c). Boot-arg als=0: not used.
+ */
+#define ALS_ADDRESS             0x1c
+static struct i2c_gpio als_bus = { .sda = 141, .scl = 139 };        /* the board's dtsi: i2c_14 */
+
+static void
+als_thread(__unused void *argument, __unused wait_result_t result)
+{
+	static const uint8_t start[][2] = {
+		{ 0x0a, 0x30 }, { 0x54, 0 }, { 0x55, 0 }, { 0x56, 0 }, { 0x02, 0xcc }, { 0x08, 0 }, { 0x01, 0 }, { 0x00, 0x01 },
+	};
+	unsigned said = 0, failed = 0;
+
+	for (unsigned i = 0; i < sizeof(start) / sizeof(start[0]); i++) {
+		if (!dev_write(&als_bus, ALS_ADDRESS, start[i][0], start[i][1])) {
+			say("light sensor: no answer at register %#x: not used\n", start[i][0]);
+			return;
+		}
+	}
+	for (;;) {
+		uint8_t v[8], gain, flags;
+		int64_t c[4], most, lux;
+
+		sleep_ms(500);
+		if (!dev_read(&als_bus, ALS_ADDRESS, 0x28, v, 8) || !dev_read(&als_bus, ALS_ADDRESS, 0x07, &gain, 1) ||
+		    !dev_read(&als_bus, ALS_ADDRESS, 0x01, &flags, 1)) {
+			if (++failed == 20) {
+				say("light sensor: stopped answering\n");
+				return;
+			}
+			continue;
+		}
+		failed = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			c[i] = v[2 * i] | v[2 * i + 1] << 8;
+		}
+		most = MAX(c[0], MAX(c[1], c[2]));
+		/* (thousandths; the gain is 1, 4, 16 or 64) */
+		lux = (c[0] * 405 + c[1] * 4617 + c[2] * 78 - c[3] * 7982) / (1 << ((gain & 3) * 2));
+		lux = lux < 0 ? 0 : lux;
+		hakios_als_report((uint32_t)MIN(lux, 200000000), "cs5032");
+		if (said < 6 || (said < 2000 && said % 40 == 0)) {
+			say("light sensor: %lld mlx (r %lld g %lld b %lld all %lld, gain %u, flags %#x)\n", lux, c[0], c[1], c[2], c[3], gain & 3, flags);
+		}
+		said++;
+		if (most <= 65535 >> 3 && !(flags & 0x20) && (gain & 3) != 3) {
+			(void)dev_write(&als_bus, ALS_ADDRESS, 0x07, (uint8_t)(gain + 1));
+		} else if ((most >= 65535 * 3 / 4 || (flags & 0x20)) && (gain & 3) != 0) {
+			(void)dev_write(&als_bus, ALS_ADDRESS, 0x07, (uint8_t)(gain - 1));
+		}
+		(void)dev_write(&als_bus, ALS_ADDRESS, 0x01, 0);
+	}
+}
+
 void
 hakios_battery_guard_init(void)
 {
@@ -319,6 +376,12 @@ hakios_battery_guard_init(void)
 	tlmm = ml_io_map(TLMM_PHYS, 0x300000);
 	if (tlmm != 0 && kernel_thread_start(guard, (void *)(uintptr_t)limit, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
+		uint32_t als = 1;
+
+		if ((!PE_parse_boot_argn("als", &als, sizeof(als)) || als != 0) &&
+		    kernel_thread_start(als_thread, NULL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
 		say("battery: guarded: under %u mV the tablet restarts into TWRP\n", limit);
 	}
 }

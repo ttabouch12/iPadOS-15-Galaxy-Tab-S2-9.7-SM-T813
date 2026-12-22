@@ -774,7 +774,7 @@ hakios_cpufreq_quiesce(void)
  * PM8004 S2 (SPMI SID 5, 0x1700, FTS2.5: 80 mV + 5 mV a step), at 1.0 V; the boot loader cannot raise them, since they are
  * powered up only when this kernel starts them. Here, once they run: the supply first, 25 mV at a time, then the cluster's
  * own PLL, then the mux onto it with a divider that comes down in steps (clock-cpu-8976.c: a72ss_hf_pll, a72ssmux source 5).
- * boot-arg a72=L: 19.2 MHz x L. 50 to 72 (1382.4 MHz) at 1.05 V, more at 1.165 V, the regulator's and CPR's ceiling.
+ * boot-arg a72=L: 19.2 MHz x L. 50 to 72 (1382.4 MHz) at 1.05 V, up to 94 (1804.8 MHz) at 1.15 V.
  */
 #define A72_SPMI_CORE   0x0200f000ull
 #define A72_SPMI_CHNLS  0x02400000ull
@@ -818,11 +818,11 @@ a72_raise(void)
 	if (!hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) || !PE_parse_boot_argn("a72", &L, sizeof(L)) || L == 0) {
 		return;
 	}
-	if (L < 50 || L > 91) {
-		tell("a72: %u is no L of their PLL (50 to 91)\n", L);
+	if (L < 50 || L > 94) {
+		tell("a72: %u is no L of their PLL (50 to 94)\n", L);
 		return;
 	}
-	uv = L <= 72 ? 1050000 : 1165000;
+	uv = L <= 72 ? 1050000 : 1150000;     /* (Samsung's kernel has 1.135 V at 1804.8 MHz, read on this tablet) */
 	target = FTS_STEPS(uv);
 	core = ml_io_map(A72_SPMI_CORE, 0x1000);
 	pll = ml_io_map(A72_PLL, 0x1000);
@@ -849,6 +849,10 @@ a72_raise(void)
 		tell("a72: their supply is at step %#x, not at the 1.0 V the firmware starts them with: left alone\n", v);
 		return;
 	}
+	/* forced PWM (0x1745): a buck that skips pulses is late when four cores wake */
+	a72_wr(out + 0x10, 0x80);
+	a72_wr(out, 0x45 << 4);
+	(void)a72_poll(out + 0x08, 1, 1, 10000);
 	while (v < target) {
 		v = MIN(v + 5, target);
 		a72_wr(out + 0x10, v);
