@@ -31,6 +31,8 @@
 #include "kernel.h"
 #include "log.h"
 
+HAKIOS_DEFINE_SAY(false)
+
 #define TOUCH_QUEUE     512             /* records; a power of two */
 
 /*
