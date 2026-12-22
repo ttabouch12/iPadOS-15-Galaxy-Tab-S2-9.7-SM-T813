@@ -237,6 +237,7 @@ struct image {
 	bool painted;                   /* something has been drawn into it (it is a target in fact, not only in name) */
 	unsigned looked;                /* ... the frame in which that memory was last looked at, */
 	uint64_t sum;                   /* ... and what it added up to */
+	unsigned calm;                  /* ... and how many looks in a row it was the same */
 	GLenum to, internal, format, type;
 	uint32_t plane, seed;
 	GLsizei width, height;
@@ -666,6 +667,14 @@ surface_changed(struct eagl *e, struct image *image)
 	if (image->looked == e->frames + 1 || base == NULL || IOSurfaceGetPlaneCount(surface) > 0) {
 		return false;
 	}
+	/*
+	 * Nearly every such picture never changes again, and adding all of them up for every frame was the window server's
+	 * greatest single cost on the Tab S2 (a third of its own time, t28 22.12): one that stays the same is looked at ever
+	 * less often, every sixteenth frame at the least (a quarter of a second). (Who does move the seed is not kept waiting.)
+	 */
+	if (image->looked != 0 && e->frames + 1 - image->looked < (image->calm < 64 ? image->calm / 4 : 16u)) {
+		return false;
+	}
 	image->looked = e->frames + 1;
 	for (size_t at = 0; at + 8 <= size; at += 8) {
 		memcpy(&word, base + at, 8);
@@ -673,8 +682,10 @@ surface_changed(struct eagl *e, struct image *image)
 		sum ^= sum >> 29;
 	}
 	if (sum == image->sum) {
+		image->calm++;
 		return false;
 	}
+	image->calm = 0;
 	image->sum = sum;
 	return true;
 }

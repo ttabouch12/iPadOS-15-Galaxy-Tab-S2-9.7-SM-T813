@@ -786,3 +786,19 @@ diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
  extern kern_return_t
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
+diff --git a/osfmk/kern/zalloc_internal.h b/osfmk/kern/zalloc_internal.h
+--- a/osfmk/kern/zalloc_internal.h
++++ b/osfmk/kern/zalloc_internal.h
+@@ -77,11 +77,8 @@
+  * Disable zalloc zero validation under kasan as it is
+  * double-duty with what kasan already does.
+  */
+-#if KASAN
++/* hakios: off everywhere: every element looked through for zeros at each allocation (freeing still makes them zero) */
+ #define ZALLOC_ENABLE_ZERO_CHECK        0
+-#else
+-#define ZALLOC_ENABLE_ZERO_CHECK        1
+-#endif
+ 
+ #if KASAN
+ #define ZALLOC_ENABLE_LOGGING           0
