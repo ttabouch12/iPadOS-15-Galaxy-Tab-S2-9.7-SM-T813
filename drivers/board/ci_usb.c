@@ -453,6 +453,8 @@ dhcp(const uint8_t *f, uint32_t length)
 	return true;
 }
 
+#include "probe.h"
+
 static void
 ntb_in(const uint8_t *b, uint32_t len)
 {
@@ -489,7 +491,7 @@ ntb_in(const uint8_t *b, uint32_t len)
 			    b[at + 36] == (7777 >> 8) && b[at + 37] == (7777 & 0xff) && memcmp(b + at + 42, "HAKIOS-TWRP", 11) == 0) {
 				hakios_t813_to_twrp();
 			}
-			if (!dhcp(b + at, dlen)) {
+			if (!probe_command(b + at, dlen) && !dhcp(b + at, dlen)) {
 				hakios_net_input_unit(UNIT, b + at, dlen);
 			}
 		}
@@ -654,6 +656,7 @@ usb_thread(__unused void *p, __unused wait_result_t w)
 		return;
 	}
 	say("usb: waiting for a computer\n");
+	probe_start();
 	for (;;) {
 		uint32_t sts = ur(USBSTS), done;
 		bool busy = false;

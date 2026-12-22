@@ -338,3 +338,13 @@ a5_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 	}
 	return gpu_fence;
 }
+
+/* whether the 3D core works on something now, for the live look (probe.h) */
+bool hakios_gpu_busy(void);
+
+bool
+hakios_gpu_busy(void)
+{
+	return gpu.base != 0 && (rd(gpu.base + A5_RBBM_STATUS) & 0xfffffffeu) != 0;
+}
+

@@ -356,6 +356,28 @@ loader_ramlog_put(char c)
 	}
 }
 
+/* what came into it since *AT (~0: nothing yet, the last 8 KB), at most ROOM bytes: for the live look (board/probe.h) */
+uint32_t hakios_ramlog_copy(uint32_t *at, char *to, uint32_t room);
+
+uint32_t
+hakios_ramlog_copy(uint32_t *at, char *to, uint32_t room)
+{
+	const uint32_t whole = LOADER_RAMLOG_SIZE - 12;
+	uint32_t n = 0, head;
+
+	if (loader_ramlog == 0 || (head = *(volatile uint32_t *)(loader_ramlog + 4)) >= whole) {
+		return 0;
+	}
+	if (*at >= whole) {
+		*at = head >= 8192 ? head - 8192 : 0;
+	}
+	while (n < room && *at != head) {
+		to[n++] = *(volatile char *)(loader_ramlog + 12 + *at);
+		*at = *at + 1 < whole ? *at + 1 : 0;
+	}
+	return n;
+}
+
 __startup_func
 static void
 loader_ramlog_init(void)

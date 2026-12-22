@@ -501,6 +501,44 @@ tour_home(void)
 	delay_for_interval(1500, NSEC_PER_MSEC);
 }
 
+/* boot-arg taps='s list, or one from the computer on the USB cable (probe.h) */
+void hakios_taps(const char *taps);
+
+void
+hakios_taps(const char *taps)
+{
+	uint32_t n[5] = { 0 }, at = 0;
+	bool home = false;
+	for (const char *c = taps;; c++) {
+		if (*c >= '0' && *c <= '9') {
+			n[at] = n[at] * 10 + (uint32_t)(*c - '0');
+		} else if (*c == 'h') {
+			home = true;
+		} else if (*c == ':' && at < 4) {
+			at++;
+		} else {
+			const uint32_t x = n[0] * 65535 / 576, y = n[1] * 65535 / 768, before = hakios_frames_shown;
+			say("tour: %s %u %u %u %u\n", home ? "home" : at >= 4 ? "swipe" : "tap", n[0], n[1], n[3], n[4]);
+			if (home) {
+				tour_home();
+			} else if (at >= 4) {
+				tour_swipe(x, y, n[3] * 65535 / 576, n[4] * 65535 / 768);
+			} else {
+				touch_post(HAKIOS_TOUCH_DOWN, 0, x, y, false);
+				delay_for_interval(70, NSEC_PER_MSEC);
+				touch_post(HAKIOS_TOUCH_UP, 0, x, y, false);
+			}
+			delay_for_interval(n[2] != 0 ? n[2] * 1000 : 350, NSEC_PER_MSEC);
+			say("tour: %u frames since\n", hakios_frames_shown - before);
+			n[0] = n[1] = n[2] = n[3] = n[4] = at = 0;
+			home = false;
+			if (*c != ',') {
+				break;
+			}
+		}
+	}
+}
+
 static void
 tour(void *after, __unused wait_result_t w)
 {
@@ -520,36 +558,7 @@ tour(void *after, __unused wait_result_t w)
 	 * in the log's picture (576 by 768). Each is said, with the frames shown until the next */
 	static char taps[768];
 	if (PE_parse_boot_argn("taps", taps, sizeof(taps))) {
-		uint32_t n[5] = { 0 }, at = 0;
-		bool home = false;
-		for (const char *c = taps;; c++) {
-			if (*c >= '0' && *c <= '9') {
-				n[at] = n[at] * 10 + (uint32_t)(*c - '0');
-			} else if (*c == 'h') {
-				home = true;
-			} else if (*c == ':' && at < 4) {
-				at++;
-			} else {
-				const uint32_t x = n[0] * 65535 / 576, y = n[1] * 65535 / 768, before = hakios_frames_shown;
-				say("tour: %s %u %u %u %u\n", home ? "home" : at >= 4 ? "swipe" : "tap", n[0], n[1], n[3], n[4]);
-				if (home) {
-					tour_home();
-				} else if (at >= 4) {
-					tour_swipe(x, y, n[3] * 65535 / 576, n[4] * 65535 / 768);
-				} else {
-					touch_post(HAKIOS_TOUCH_DOWN, 0, x, y, false);
-					delay_for_interval(70, NSEC_PER_MSEC);
-					touch_post(HAKIOS_TOUCH_UP, 0, x, y, false);
-				}
-				delay_for_interval(n[2] != 0 ? n[2] * 1000 : 350, NSEC_PER_MSEC);
-				say("tour: %u frames since\n", hakios_frames_shown - before);
-				n[0] = n[1] = n[2] = n[3] = n[4] = at = 0;
-				home = false;
-				if (*c != ',') {
-					break;
-				}
-			}
-		}
+		hakios_taps(taps);
 	}
 	say("tour: the last touch\n");
 	if (end == 1 || end == 3 || end == 5) {

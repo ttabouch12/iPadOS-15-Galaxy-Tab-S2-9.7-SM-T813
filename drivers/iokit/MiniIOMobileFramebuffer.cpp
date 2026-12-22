@@ -206,6 +206,8 @@ static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
  */
 static TUNABLE(uint32_t, gThreads, "fb_threads", 4);
+extern "C" void hakios_probe_frame(void);              /* drivers/board/probe.h */
+extern "C" uint32_t hakios_t813_scanout(void);
 extern "C" volatile uint32_t hakios_frames_shown;      /* drivers/board/input.c: tour() */
 /*
  * Boot-arg fb_yuv=1: a swap layer of two planes ('420f', '420v': a video's frames, the camera's preview) is drawn as
@@ -1664,6 +1666,13 @@ IOMobileFramebuffer::flipBack(void)
 	return 0;
 }
 
+/* the surface on the panel now, for the live look (board/probe.h) */
+uint32_t
+hakios_t813_scanout(void)
+{
+	return gT813 && gT813Pipe1 != NULL ? gT813Pipe1[T813_CURRENT] : 0;
+}
+
 /* the new address into the pipe and its flush: the pipe's bit and the interface's (a video interface takes the flush at
  * its frame start: dpu_encoder_phys_vid flushes its interface with every frame, CTL_INTF_FLUSH first, then CTL_FLUSH) */
 static inline void
@@ -2437,6 +2446,7 @@ IOMobileFramebuffer::copyBackBuffer(void)
 		return;
 	}
 	hakios_frames_shown++;
+	hakios_probe_frame();
 	if (fThreads <= 1 || fHelpersStarted + 1 < fThreads) {
 		bool timely = scanWaitRows(0, (int32_t) fPanelHeight, fScanTarget);
 

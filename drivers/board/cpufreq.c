@@ -1036,6 +1036,9 @@ gpu_cool(bool cool)
 
 volatile uint32_t hakios_soc_hot;       /* the display's refresh at half its rate (MiniIOMobileFramebuffer.cpp refreshRest()) */
 
+volatile int hakios_soc_tenths;                 /* for the live look (probe.h) */
+volatile unsigned hakios_a72_mhz, hakios_a53_mhz, hakios_gpu_mhz;
+
 static void
 a72_guard(void *argument, __unused wait_result_t result)
 {
@@ -1152,6 +1155,10 @@ a72_guard(void *argument, __unused wait_result_t result)
 		}
 		all++;
 		high += at == most;
+		hakios_soc_tenths = t;
+		hakios_a72_mhz = at == 0 ? 800 : a72_levels[at].l * 192 / 10;
+		hakios_a53_mhz = fast ? 1305 : 800;
+		hakios_gpu_mhz = cool ? 300 : 480;
 		if (ticks % 1200 == 0) {
 			tell("soc: %d.%d C (sensor %u), highest so far %d.%d; the A72s at %u MHz, at most %u, at the top %u%% of the time, %u changes; "
 			    "the A53s fast %u%%, the GPU at %u MHz\n",

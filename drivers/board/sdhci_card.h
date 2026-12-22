@@ -146,12 +146,18 @@ failed(const char *what, uint32_t index, uint32_t argument)
 static bool
 wait_status(uint32_t wanted, uint32_t us)
 {
-	uint64_t until = now_us() + us;
+	const uint64_t from = now_us();
 	uint32_t status;
 
 	while (((status = r32(STATUS)) & (wanted | ERROR)) == 0) {
-		if (now_us() > until) {
+		const uint64_t waited = now_us() - from;
+
+		if (waited > us) {
 			return false;
+		}
+		/* (turning here took 16 % of a processor of a tablet at rest: past the shortest answers the processor is given away) */
+		if (waited > 60 && ml_get_interrupts_enabled() && get_preemption_level() == 0) {
+			delay_for_interval(waited > 2000 ? 200 : 50, NSEC_PER_USEC);
 		}
 	}
 	return (status & ERROR) == 0;
