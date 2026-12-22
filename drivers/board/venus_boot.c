@@ -83,6 +83,45 @@ pas(const char *what, uint64_t function, uint64_t arguments, uint64_t a, uint64_
 	return r != 0 ? r : (int)*answer;
 }
 
+/* the end of what TrustZone says for itself: Qualcomm's diagnostic area (msm8976.dtsi qcom,tz-log@08600720: there, where it is;
+ * tz_log.c struct tzdbg_t: the ring's place and length are words 7 and 8, the ring begins with its wrap count and position) */
+static void
+tz_log(void)
+{
+	static char text[1600];
+	vm_offset_t imem = ml_io_map(0x08600000, 0x1000), area;
+	uint32_t at, ring, length, position, n = 0;
+
+	if (imem == 0 || (at = rd(imem + 0x720)) < 0x80000000u || at >= 0x90000000u || (area = ml_io_map(at & ~0xfffu, 0x10000)) == 0) {
+		say("venus: TrustZone's log: not found (%#x)\n", imem != 0 ? rd(imem + 0x720) : 0);
+		return;
+	}
+	area += at & 0xfff;
+	ring = rd(area + 28);
+	length = rd(area + 32);
+	if (ring >= 0xe000 || length < 64 || length > 0xe000 || (ring & 3) != 0) {
+		say("venus: TrustZone's log at %#x: %#x %#x, ring %#x of %#x\n", at, rd(area), rd(area + 4), ring, length);
+		return;
+	}
+	position = rd(area + ring) >> 16;
+	length -= 4;
+	for (uint32_t i = 700; i > 0; i--) {
+		uint32_t o = ring + 4 + (position + length - i) % length;
+		char c = (char)(rd(area + (o & ~3u)) >> 8 * (o & 3));
+
+		if (c == '\n' || c == '\r' || (c >= ' ' && c < 127)) {
+			text[n++] = c == '\r' ? ' ' : c;
+		}
+		if (c == '\n' || n == 180 || i == 1) {
+			text[n] = 0;
+			if (n > 1) {
+				say("venus: tz> %s%s", text, c == '\n' ? "" : "\n");
+			}
+			n = 0;
+		}
+	}
+}
+
 /* one try: the header, the place (0: memory of the kernel's), the image, and the start */
 static bool
 venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest, uint32_t place, uint32_t bytes)
@@ -156,7 +195,9 @@ venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest,
 		__builtin_arm_dsb(0xf);
 	}
 	say("venus: the image is there, %u words differ\n", differ);
-	return pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer) == 0;
+	r = pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer);
+	tz_log();
+	return r == 0;
 }
 
 void
