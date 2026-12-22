@@ -386,6 +386,66 @@ static const char *eagl_slot_name(unsigned offset);
 static void census_report(void);
 static void clear_now(struct eagl *e);
 
+/* boot-arg glcost=1: what each entry costs, and CoreAnimation between them, of the frames that take long and the others: every 240 frames */
+static bool cost_on;
+static struct { uint64_t ticks; uint32_t calls; } cost[2][600], costing[600];
+static uint64_t cost_entered, cost_left, cost_between, cost_frame_at;
+static uint64_t cost_other[2];
+static uint32_t cost_frames[2];
+
+static void
+cost_frame(struct eagl *e)
+{
+	const uint64_t now = mach_absolute_time();
+	uint64_t all = cost_between;
+	unsigned kind;
+
+	for (unsigned i = 0; i < 600; i++) {
+		all += costing[i].ticks;
+	}
+	kind = all > 19200 * 12;        /* 12 ms at 19.2 MHz */
+	for (unsigned i = 0; i < 600; i++) {
+		cost[kind][i].ticks += costing[i].ticks;
+		cost[kind][i].calls += costing[i].calls;
+	}
+	memset(costing, 0, sizeof(costing));
+	cost_other[kind] += cost_between;
+	cost_between = 0;
+	cost_left = 0;
+	cost_frames[kind]++;
+	(void)e;
+	if (now - cost_frame_at > 19200000ull * 6) {
+		cost_frame_at = now;
+		for (kind = 0; kind < 2; kind++) {
+			char line[900];
+			size_t n = 0;
+
+			if (cost_frames[kind] == 0) {
+				continue;
+			}
+			n = (size_t)snprintf(line, sizeof(line), "hakios-gl: cost: %u %s frames, us each: CoreAnimation %llu;", cost_frames[kind],
+			    kind ? "SLOW" : "quick", cost_other[kind] * 10 / 192 / cost_frames[kind]);
+			for (unsigned k = 0; k < 14 && n + 80 < sizeof(line); k++) {
+				unsigned best = 0;
+
+				for (unsigned i = 1; i < 600; i++) {
+					best = cost[kind][i].ticks > cost[kind][best].ticks ? i : best;
+				}
+				if (cost[kind][best].ticks == 0) {
+					break;
+				}
+				n += (size_t)snprintf(line + n, sizeof(line) - n, " %s %llu (%u)", eagl_slot_name(best * 8),
+				    cost[kind][best].ticks * 10 / 192 / cost_frames[kind], cost[kind][best].calls / cost_frames[kind]);
+				cost[kind][best].ticks = 0;
+			}
+			say("%s\n", line);
+			memset(cost[kind], 0, sizeof(cost[kind]));
+			cost_frames[kind] = 0;
+			cost_other[kind] = 0;
+		}
+	}
+}
+
 static void
 eagl_enter(struct eagl *e, unsigned offset)
 {
@@ -397,6 +457,10 @@ eagl_enter(struct eagl *e, unsigned offset)
 	}
 	slot_calls[offset / 8]++;
 	e->calls++;
+	if (cost_on) {
+		cost_entered = mach_absolute_time();
+		cost_between += cost_left != 0 ? cost_entered - cost_left : 0;
+	}
 	if (slow_calls_us != 0) {
 		call_began_us = now_us();
 	}
@@ -407,6 +471,11 @@ eagl_leave(struct eagl *e, unsigned offset)
 {
 	GLenum error;
 
+	if (cost_on && offset / 8 < 600) {
+		cost_left = mach_absolute_time();
+		costing[offset / 8].ticks += cost_left - cost_entered;
+		costing[offset / 8].calls++;
+	}
 	if (check_errors && offset != 0x338 && (error = glGetError()) != 0) {
 		if (e->errors++ < 60) {
 			say("hakios-gl: %s: error %#x\n", eagl_slot_name(offset), error);
@@ -1330,6 +1399,9 @@ frame_end(struct eagl *e, bool finished)
 	census_report();
 	if (e->frames == 600 && e->errors == 0) {
 		check_errors = 0;
+	}
+	if (cost_on) {
+		cost_frame(e);
 	}
 	e->last_draws = e->draws;
 	e->calls = e->draws = e->triangles = e->uploads = e->clears = 0;
@@ -4657,6 +4729,7 @@ install(void)
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
 		every_flush = strstr(arguments, "glflush=1") != NULL;
+		cost_on = strstr(arguments, "glcost=1") != NULL;
 		convert_all = strstr(arguments, "glconvert=1") != NULL;
 		trace_small = strstr(arguments, "gltrace_small=1") != NULL;
 		trace_hunt = strstr(arguments, "glhunt=1") != NULL ? 6 : 0;
