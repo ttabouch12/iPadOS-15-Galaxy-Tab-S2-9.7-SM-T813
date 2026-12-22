@@ -4276,6 +4276,9 @@ install(void)
 		if ((argument = strstr(arguments, "gltrace_at=")) != NULL) {
 			trace_at = now_us() + strtoull(argument + 11, NULL, 10) * 1000000;
 		}
+		if ((argument = strstr(arguments, "gltrace_up=")) != NULL) {        /* (the same, by the kernel's clock) */
+			trace_at = strtoull(argument + 11, NULL, 10) * 1000000;
+		}
 		if ((argument = strstr(arguments, "gltrace_draws=")) != NULL) {
 			trace_draws = (unsigned)strtoul(argument + 14, NULL, 10);
 		}
