@@ -520,14 +520,13 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 	}
 	film_next = FILM_PLACE;
 
-	{ const uint32_t p[] = { 24, 0x10005, 1, 1, 0x3f, 1 }; hfi_send(p); }   /* HFI_PROPERTY_SYS_DEBUG_CONFIG: all of it, to the queue */
+	{ const uint32_t p[] = { 24, 0x10005, 1, 1, 0x18, 1 }; hfi_send(p); }   /* HFI_PROPERTY_SYS_DEBUG_CONFIG: errors, to the queue */
 	{ const uint32_t p[] = { 20, 0x10007, SID, 2, 2 }; hfi_send(p); }       /* a session: a decoder, H.264 */
 	if (!hfi_expect(0x20006, "the session")) {
 		return;
 	}
 	property(0x1003, 2, 2, 0, 2);                           /* UNCOMPRESSED_FORMAT_SELECT: out, NV12 */
-	property(0x1001, 1, width, height, 3);                  /* FRAME_SIZE: in, out */
-	property(0x1001, 2, width, height, 3);
+	property(0x1001, 1, width, height, 3);                  /* FRAME_SIZE: in (this firmware refuses the pictures': they follow) */
 	property(0x201008, 2, 0x1000003, 0, 2);                         /* BUFFER_ALLOC_MODE: out, dynamic: each picture's memory comes with its FILL_BUFFER */
 	for (int round = 0; round < 2; round++) {
 		const uint32_t ask[] = { 20, 0x211009, SID, 1, 0x202001 };      /* BUFFER_REQUIREMENTS */
@@ -570,6 +569,7 @@ decode_test(__unused void *parameter, __unused wait_result_t w)
 			property(0x201001, 2, out_count, 0, 2);
 		}
 	}
+	property(0x20100c, 2, out_size, 0, 2);                  /* BUFFER_SIZE_ACTUAL: without it "load resources without sufficient buffers" */
 	for (uint32_t i = 0; i < IN_BUFFERS; i++) {
 		in[i] = film_take(IN_SIZE);
 	}
