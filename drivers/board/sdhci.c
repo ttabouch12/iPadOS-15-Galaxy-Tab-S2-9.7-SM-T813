@@ -45,7 +45,7 @@ static inline __attribute__((unused)) void w16(vm_offset_t a, uint16_t v) { *(vo
 static inline __attribute__((unused)) uint8_t r8(vm_offset_t a) { return *(volatile uint8_t *)a; }
 static inline __attribute__((unused)) void w8(vm_offset_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
-extern int _get_preemption_level(void);
+
 #include "sdhci_card.h"
 
 static LCK_GRP_DECLARE(sd_lck_grp, "hakios-sd");

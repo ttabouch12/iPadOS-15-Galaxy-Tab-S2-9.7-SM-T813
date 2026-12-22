@@ -66,6 +66,8 @@ static struct slot *slot;               /* the one being talked to: under board/
 #define MODE_READ               (1u << 4)
 #define MODE_MANY               (1u << 5)
 
+extern int _get_preemption_level(void);      /* (osfmk/arm) */
+
 static bool
 wait_bits(vm_offset_t reg, uint32_t mask, uint32_t wanted, uint32_t us, const char *what)
 {
