@@ -40,7 +40,6 @@ void hakios_venus_boot(void);
 #define VENUS_TBU_CBCR          0x12014
 #define APCS_CLOCK_BRANCH_ENA_VOTE 0x45004      /* bits 0, 1, 2: crypto AHB, AXI, core (TrustZone's hashing) */
 #define PAS_VENUS               9
-#define VENUS_PLACE             0x8f800000u
 #define VENUS_REGION            0x500000u       /* venus_mem: 5 MB, below 0x90000000 */
 #define MAX_SEGMENTS            8
 
@@ -84,15 +83,89 @@ pas(const char *what, uint64_t function, uint64_t arguments, uint64_t a, uint64_
 	return r != 0 ? r : (int)*answer;
 }
 
+/* one try: the header, the place (0: memory of the kernel's), the image, and the start */
+static bool
+venus_try(const uint8_t *header, uint64_t size, uint32_t count, uint64_t lowest, uint32_t place, uint32_t bytes)
+{
+	struct elf_segment segment;
+	vm_offset_t meta = 0, region = 0;
+	uint64_t answer = 0, region_pa = place;
+	uint32_t differ = 0;
+
+	if (kmem_alloc_contig(kernel_map, &meta, round_page(size), PAGE_MASK, 0x90000000 >> PAGE_SHIFT, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		return false;
+	}
+	if (place != 0) {
+		region = ml_io_map(place, VENUS_REGION);
+	} else if (kmem_alloc_contig(kernel_map, &region, VENUS_REGION, PAGE_MASK, 0x84000000 >> PAGE_SHIFT, 0xff,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
+		region_pa = kvtophys(region);
+	}
+	if (region == 0) {
+		say("venus: no memory for the place\n");
+		return false;
+	}
+	memcpy((void *)meta, header, size);
+	FlushPoC_DcacheRegion(meta, round_page(size));
+	__builtin_arm_dsb(0xf);
+	if (pas("the header (init image)", SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_VENUS, kvtophys(meta), &answer) != 0) {
+		return false;
+	}
+	answer = 0;
+	int r = hakios_scm_call(SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, region_pa, bytes, &answer);
+
+	say("venus: TrustZone, the place %#llx, %#x bytes: %d, answer %#llx\n", region_pa, bytes, r, answer);
+	if (r != 0 || answer != 0) {
+		return false;
+	}
+	FlushPoC_DcacheRegion(region, VENUS_REGION);
+	__builtin_arm_dsb(0xf);
+	for (uint32_t at = 0; at < VENUS_REGION; at += 4) {
+		wr(region + at, 0);
+	}
+	for (int pass = 0; pass < 2; pass++) {                  /* written, then read back against the files */
+		for (uint32_t i = 0; i < count; i++) {
+			char name[24];
+			uint64_t got = 0;
+			const uint8_t *data;
+
+			mdt_segment(header, i, &segment);
+			if (!mdt_loaded(&segment) || segment.file_size == 0) {
+				continue;
+			}
+			snprintf(name, sizeof(name), "venus-v1.b%02u", i);
+			if ((data = hakios_image_file("fw", name, &got, NULL)) == NULL || got < segment.file_size) {
+				say("venus: %s missing or short\n", name);
+				return false;
+			}
+			for (uint32_t at = 0; at < segment.file_size; at += 4) {
+				vm_offset_t to = region + (segment.paddr - lowest) + at;
+				uint32_t word = 0;
+
+				memcpy(&word, data + at, segment.file_size - at < 4 ? segment.file_size - at : 4);
+				if (pass == 0) {
+					wr(to, word);
+				} else {
+					differ += rd(to) != word;
+				}
+			}
+		}
+		__builtin_arm_dsb(0xf);
+		FlushPoC_DcacheRegion(region, VENUS_REGION);
+		__builtin_arm_dsb(0xf);
+	}
+	say("venus: the image is there, %u words differ\n", differ);
+	return pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer) == 0;
+}
+
 void
 hakios_venus_boot(void)
 {
 	uint32_t on = 0, count;
-	uint64_t size = 0, answer = 0, lowest = ~0ull, highest = 0;
+	uint64_t size = 0, lowest = ~0ull, highest = 0;
 	const uint8_t *header;
 	struct elf_segment segment;
-	vm_offset_t meta = 0, region = 0;
-	uint64_t meta_pa, region_pa;
 	bool ok;
 
 	if (!hakios_board_has(HAKIOS_HAS_SDHCI_MSM8976) || !PE_parse_boot_argn("venus_boot", &on, sizeof(on)) || on == 0) {
@@ -138,82 +211,30 @@ hakios_venus_boot(void)
 		say("venus: the segments span %#llx-%#llx: more than the 5 MB place\n", lowest, highest);
 		return;
 	}
-	/* the header for TrustZone, in one piece; the image's place: 1 MB aligned (TrustZone refused another, -16) in the hole
-	 * XNU is kept out of (memhole_start), plain RAM of Android's under venus_mem's limit, 0x90000000: once the video core
-	 * is started TrustZone may forbid it to us, so no memory of XNU's */
-	if (kmem_alloc_contig(kernel_map, &meta, round_page(size), PAGE_MASK, 0x90000000 >> PAGE_SHIFT, 0,
-	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
-	    (region = ml_io_map(VENUS_PLACE, VENUS_REGION)) == 0) {
-		say("venus: no memory for the header, or the place not mapped\n");
-		return;
-	}
-	meta_pa = kvtophys(meta);
-	region_pa = VENUS_PLACE;
-	say("venus: %u segments, %#llx bytes from %#llx; header at %#llx, place at %#llx\n", count, highest - lowest, lowest, meta_pa,
-	    region_pa);
-	memcpy((void *)meta, header, size);
-	FlushPoC_DcacheRegion(meta, size);
-	__builtin_arm_dsb(0xf);
-	if (pas("the header (init image)", SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_VENUS, meta_pa, &answer) != 0) {
-		return;
-	}
-	answer = 0;
-	if (hakios_scm_call(SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, region_pa, VENUS_REGION, &answer) != 0 || answer != 0) {
-		say("venus: TrustZone does not take the place: answer %#llx\n", answer);
-		return;
-	}
-	say("venus: TrustZone takes the place\n");
-	FlushPoC_DcacheRegion(region, VENUS_REGION);    /* (lines of it left in a cache by whatever ran before: gone, not later over ours) */
-	__builtin_arm_dsb(0xf);
-	for (uint32_t at = 0; at < VENUS_REGION; at += 4) {
-		wr(region + at, 0);
-	}
-	for (uint32_t i = 0; i < count; i++) {
-		char name[24];
-		uint64_t got = 0;
-		const uint8_t *data;
+	say("venus: %u segments, %#llx bytes from %#llx\n", count, highest - lowest, lowest);
+	/* the ways, until one is taken: Linux's (the exact size), with TrustZone's hashing clock at 80 MHz as Samsung's PIL sets it,
+	 * then other places and kinds of memory */
+	static const struct { const char *what; uint32_t place, size; bool clock; } ways[] = {
+		{ "the exact size", 0x8f800000u, 0, false },
+		{ "crypto at 80 MHz", 0x8f800000u, 0, true },
+		{ "crypto at 80 MHz, 5 MB", 0x8f800000u, VENUS_REGION, true },
+		{ "another place", 0x8ea00000u, 0, true },
+		{ "memory of the kernel's", 0, 0, true },
+	};
 
-		mdt_segment(header, i, &segment);
-		if (!mdt_loaded(&segment) || segment.file_size == 0) {
-			continue;
+	for (unsigned w = 0; w < sizeof(ways) / sizeof(ways[0]); w++) {
+		say("venus: way %u: %s\n", w, ways[w].what);
+		if (ways[w].clock) {
+			/* CRYPTO_CMD_RCGR: gpll0 (source 1) / 10; clock-gcc-8976.c ftbl_crypto_clk_src */
+			wr(gcc + 0x16008, 1u << 8 | 19u);
+			wr(gcc + 0x16004, rd(gcc + 0x16004) | 1u);
+			delay_for_interval(100, NSEC_PER_USEC);
 		}
-		snprintf(name, sizeof(name), "venus-v1.b%02u", i);
-		if ((data = hakios_image_file("fw", name, &got, NULL)) == NULL || got < segment.file_size) {
-			say("venus: %s missing or short (%llu of %u bytes)\n", name, got, segment.file_size);
+		say("venus: crypto RCG %#x %#x, clocks %#x %#x %#x\n", rd(gcc + 0x16004), rd(gcc + 0x16008), rd(gcc + 0x1601c), rd(gcc + 0x16020),
+		    rd(gcc + 0x16024));
+		if (venus_try(header, size, count, lowest, ways[w].place, ways[w].size != 0 ? ways[w].size : (uint32_t)(highest - lowest))) {
+			say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE (%s)\n", ways[w].what);
 			return;
 		}
-		for (uint32_t at = 0; at < segment.file_size; at += 4) {        /* (mapped as a device's: whole words) */
-			uint32_t word = 0;
-
-			memcpy(&word, data + at, segment.file_size - at < 4 ? segment.file_size - at : 4);
-			wr(region + (segment.paddr - lowest) + at, word);
-		}
 	}
-	__builtin_arm_dsb(0xf);
-	FlushPoC_DcacheRegion(region, VENUS_REGION);
-	__builtin_arm_dsb(0xf);
-	for (uint32_t i = 0; i < count; i++) {                  /* what TrustZone will read, against the files */
-		char name[24];
-		uint64_t got = 0;
-		const uint8_t *data;
-		uint32_t differ = 0;
-
-		mdt_segment(header, i, &segment);
-		snprintf(name, sizeof(name), "venus-v1.b%02u", i);
-		if (!mdt_loaded(&segment) || (data = hakios_image_file("fw", name, &got, NULL)) == NULL) {
-			continue;
-		}
-		for (uint32_t at = 0; at + 4 <= segment.file_size; at += 4) {
-			uint32_t word;
-
-			memcpy(&word, data + at, 4);
-			differ += rd(region + (segment.paddr - lowest) + at) != word;
-		}
-		say("venus: segment %u at +%#llx, %#x of %#x bytes (file %llu): %u words differ\n", i, segment.paddr - lowest, segment.file_size,
-		    segment.memory_size, got, differ);
-	}
-	if (pas("authenticate and start", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, &answer) == 0) {
-		say("venus: THE VIDEO CORE IS STARTED WITH ITS OWN FIRMWARE\n");
-	}
-	/* shortcut: the header's and the place's memory stay (the place is the video core's while it runs) */
 }

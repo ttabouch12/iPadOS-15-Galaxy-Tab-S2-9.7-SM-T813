@@ -387,6 +387,71 @@ setup(void)
 
 /* ---- the network ---- */
 
+/*
+ * The computer's address, by DHCP: 192.168.7.1/24 to whoever asks on this cable (no router, no name server: its way to the
+ * Internet stays its own). Without it a Windows computer takes a 169.254 address, which another interface of its may own
+ * the route to (Tailscale's did, 22.12), and one set by hand wants an administrator. Told true: the frame was for this.
+ */
+static bool send_frame(mbuf_t packet, const uint8_t *bytes, size_t length, bool wait);
+
+static bool
+dhcp(const uint8_t *f, uint32_t length)
+{
+	static uint8_t r[14 + 20 + 8 + 300];
+	const uint8_t *ip = f + 14, *q, *end = f + length;
+	uint8_t kind = 0, *o;
+	uint32_t sum = 0;
+
+	if (length < 14 + 20 + 8 + 240 || f[12] != 0x08 || f[13] != 0 || ip[0] != 0x45 || ip[9] != 17 || ip[22] != 0 || ip[23] != 67) {
+		return false;
+	}
+	q = ip + 28;
+	if (q[0] != 1 || q[236] != 99 || q[237] != 130 || q[238] != 83 || q[239] != 99) {
+		return false;
+	}
+	for (const uint8_t *p = q + 240; p + 2 < end && *p != 255; p += *p == 0 ? 1 : 2 + p[1]) {
+		if (*p == 53) {
+			kind = p[2];
+			break;
+		}
+	}
+	if (kind != 1 && kind != 3) {                           /* DISCOVER, REQUEST */
+		return true;
+	}
+	bzero(r, sizeof(r));
+	memset(r, 0xff, 6);
+	memcpy(r + 6, our_mac, 6);
+	r[12] = 0x08;
+	uint8_t *h = r + 14, *u8 = h + 20, *b = u8 + 8;
+	const uint16_t whole = sizeof(r) - 14;
+
+	h[0] = 0x45; h[2] = (uint8_t)(whole >> 8); h[3] = (uint8_t)whole; h[8] = 64; h[9] = 17;
+	h[12] = 192; h[13] = 168; h[14] = 7; h[15] = 2;
+	memset(h + 16, 0xff, 4);
+	for (unsigned i = 0; i < 20; i += 2) {
+		sum += (uint32_t)h[i] << 8 | h[i + 1];
+	}
+	sum = (sum & 0xffff) + (sum >> 16);
+	sum = ~((sum & 0xffff) + (sum >> 16));
+	h[10] = (uint8_t)(sum >> 8); h[11] = (uint8_t)sum;
+	u8[1] = 67; u8[3] = 68; u8[4] = (uint8_t)((whole - 20) >> 8); u8[5] = (uint8_t)(whole - 20);
+	b[0] = 2; b[1] = 1; b[2] = 6;
+	memcpy(b + 4, q + 4, 4);                                /* xid */
+	b[10] = q[10]; b[11] = q[11];                           /* flags */
+	b[16] = 192; b[17] = 168; b[18] = 7; b[19] = 1;         /* yours */
+	b[20] = 192; b[21] = 168; b[22] = 7; b[23] = 2;
+	memcpy(b + 28, q + 28, 16);                             /* its hardware address */
+	b[236] = 99; b[237] = 130; b[238] = 83; b[239] = 99;
+	o = b + 240;
+	static const uint8_t options[] = { 54, 4, 192, 168, 7, 2, 51, 4, 0, 1, 0x51, 0x80, 1, 4, 255, 255, 255, 0, 255 };
+
+	*o++ = 53; *o++ = 1; *o++ = kind == 1 ? 2 : 5;          /* OFFER, ACK */
+	memcpy(o, options, sizeof(options));
+	say("usb: DHCP: the computer %s; 192.168.7.1 %s: %s\n", kind == 1 ? "asks for an address" : "takes it", kind == 1 ? "offered" : "is its",
+	    send_frame(NULL, r, sizeof(r), false) ? "sent" : "NOT SENT (it asks again)");
+	return true;
+}
+
 static void
 ntb_in(const uint8_t *b, uint32_t len)
 {
@@ -418,14 +483,17 @@ ntb_in(const uint8_t *b, uint32_t len)
 				break;
 			}
 			u.rx_frames++;
-			hakios_net_input_unit(UNIT, b + at, dlen);
+			if (!dhcp(b + at, dlen)) {
+				hakios_net_input_unit(UNIT, b + at, dlen);
+			}
 		}
 		ndp = rd16(b + ndp + 6);
 	}
 }
 
+/* a frame, PACKET or BYTES; `wait`: not from the USB thread, which is who ends the frame before it */
 static bool
-transmit(mbuf_t packet, size_t length)
+send_frame(mbuf_t packet, const uint8_t *bytes, size_t length, bool wait)
 {
 	uint8_t *b = u.dma + TX_BUF;
 	size_t total = 28 + length;
@@ -434,7 +502,7 @@ transmit(mbuf_t packet, size_t length)
 		return false;
 	}
 	lck_mtx_lock(u.lock);
-	for (unsigned i = 0; u.tx_busy && i < 2000; i++) {      /* (the one buffer: the frame before it waits up to 20 ms) */
+	for (unsigned i = 0; wait && u.tx_busy && i < 2000; i++) {      /* (the one buffer: the frame before it waits up to 20 ms) */
 		lck_mtx_unlock(u.lock);
 		delay_for_interval(10, NSEC_PER_USEC);
 		lck_mtx_lock(u.lock);
@@ -443,7 +511,11 @@ transmit(mbuf_t packet, size_t length)
 		lck_mtx_unlock(u.lock);
 		return false;
 	}
-	mbuf_copydata(packet, 0, length, b + 28);
+	if (packet != NULL) {
+		mbuf_copydata(packet, 0, length, b + 28);
+	} else {
+		memcpy(b + 28, bytes, length);
+	}
 	if (total % 64 == 0) {
 		b[total++] = 0;                                 /* (instead of a zero-length packet) */
 	}
@@ -455,6 +527,12 @@ transmit(mbuf_t packet, size_t length)
 	queue(EP_DATA, true, TX_BUF, (uint32_t)total);
 	lck_mtx_unlock(u.lock);
 	return true;
+}
+
+static bool
+transmit(mbuf_t packet, size_t length)
+{
+	return send_frame(packet, NULL, length, true);
 }
 
 static const struct hakios_net_link usb_link = {

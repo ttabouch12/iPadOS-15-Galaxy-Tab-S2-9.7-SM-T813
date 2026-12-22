@@ -346,7 +346,7 @@ static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
  * a texture of the library's own does not show that, as a copy by the processor did not (glcopy=1).
  * Boot-arg glblit=0: the surface's memory, as before.
  */
-static int blit_targets = 0;            /* (the Adreno 510 has no framebuffer fetch: boot-arg glblit=1) */
+static int blit_targets = 1;            /* (0 for a while on the Tab S2, for speed: Control Center's modules came out green, 21.12) */
 /*
  * A frame that is handed to the display must have been drawn. The display's driver waits for
  * the GPU itself before it puts a surface on the panel, on a thread of its own, and says so in
@@ -4352,7 +4352,7 @@ install(void)
 
 			turn_mode = g != NULL ? (unsigned)strtoul(g + 7, NULL, 0) : 0;
 		}
-		blit_targets = strstr(arguments, "glblit=1") != NULL;
+		blit_targets = strstr(arguments, "glblit=0") == NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {
 			wait_for_frames = 0;

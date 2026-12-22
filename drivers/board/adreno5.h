@@ -282,9 +282,9 @@ a5_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 	for (int i = 0; i < 5; i++) {
 		ring(0);
 	}
-	if (gpu_exact) {
-		ring_command(CP_WAIT_FOR_IDLE, 0);
-	}
+	/* (idle before the fence is written, always: the display's processor copy began while the last of the picture was still on
+	 * its way to memory, steps of 32 pixels along a triangle's edge on the panel, 21.12) */
+	ring_command(CP_WAIT_FOR_IDLE, 0);
 	ring_time(gpu_fence, 1);
 	ring_command(CP_EVENT_WRITE, 4);
 	ring(A5_FENCE_EVENT);

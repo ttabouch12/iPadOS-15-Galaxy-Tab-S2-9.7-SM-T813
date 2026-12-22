@@ -270,6 +270,10 @@ static volatile uint32_t * gT813Pipe2;           /* (RGB1: flushAddress()) */
 /* the shim's refresher's mailbox (kick_pa + 8, start.S kick_flip): an address put there is latched by the refresher right
  * before its next start, never during a transfer (a flush of ours could land in one: torn frames); 0 again once taken */
 static volatile uint32_t * gT813Mail;
+static volatile uint32_t * gT813Pipe1;
+static uint32_t gT813Wanted;                    /* the address given last */
+static uint32_t gT813Late, gT813Apart, gT813Said;       /* taken by the mailbox but not yet fetched; the two halves on two frames */
+#define T813_CURRENT            (0x0a4 / 4)     /* SSPP_CURRENT_SRC0_ADDR (mdss_mdp_hwio.h): what the pipe fetches now */
 extern "C" volatile uint64_t hakios_fb_turned;  /* board/input.c: kern.hakios.fb_turned */
 static uint32_t gT813Turned;                    /* frames shown turned by the GPU */
 #define T813_RGB0               0x01a15000u
@@ -1140,6 +1144,7 @@ IOMobileFramebuffer::flipStartT813(void)
 	fPending = FLIP_NONE;
 	fScanoutOK = MiniIOSurfaceSetScanout(fPanelHeight > fPanelWidth ? fPanelHeight : fPanelWidth,
 	    fPanelHeight > fPanelWidth ? fPanelWidth : fPanelHeight) != 0;     /* (the GPU-turned frames: 2048 x 1536) */
+	gT813Pipe1 = fPipeRegs;
 	gT813Pipe2 = fPipe2Regs;
 	gT813 = true;
 	{
@@ -1422,6 +1427,22 @@ IOMobileFramebuffer::flipSettle(void)
 		for (uint32_t waited = 0; waited < 250 && !taken; waited++) {          /* (25 ms: three refreshes) */
 			hakios_mmio_watch("ctl0 CTL_FLUSH (flipSettle)", fCtlPhys + CTL_FLUSH);
 			taken = gT813Mail != NULL ? *gT813Mail == 0 : (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
+			if (gT813 && taken) {
+				/* both halves' pipes fetch it: only then is the frame before it nobody's */
+				const uint32_t a = gT813Pipe1[T813_CURRENT], b = gT813Pipe2[T813_CURRENT];
+
+				if (gT813Said < 12) {
+					gT813Said++;
+					IOLog("MiniIOMobileFramebuffer: flipping (Tab S2): wanted %#x, the pipes fetch %#x and %#x (SRC0 %#x %#x, "
+					    "flush %#x %#x) after %u asks\n", gT813Wanted, a, b, gT813Pipe1[SSPP_SRC0_ADDR / 4],
+					    gT813Pipe2[SSPP_SRC0_ADDR / 4], fCtlRegs[CTL_FLUSH / 4], fCtlRegs[(0x200 + CTL_FLUSH) / 4], waited);
+				}
+				gT813Apart += a != b;
+				if (a != gT813Wanted || b != gT813Wanted) {
+					gT813Late++;
+					taken = false;
+				}
+			}
 			hakios_mmio_watch(NULL, 0);
 			if (!taken) {
 				delay_for_interval(100, NSEC_PER_USEC);
@@ -1494,6 +1515,7 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
     uint32_t intf)
 {
 	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
+	gT813Wanted = (uint32_t) address;
 	if (gT813 && gT813Mail != NULL) {
 		*gT813Mail = (uint32_t) address;
 		__builtin_arm_dsb(0xf);
@@ -2744,10 +2766,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 
 			absolutetime_to_nanoseconds(fSecStart, &start_ms);
 			start_ms /= NSEC_PER_MSEC;
-			IOLog("fps: %llu.%03llu: %u frames, %u.%u a second while moving (%u in %llu ms), longest %u ms, %u over 20 ms, %u over 34, turned %u\n",
+			IOLog("fps: %llu.%03llu: %u frames, %u.%u a second while moving (%u in %llu ms), longest %u ms, %u over 20 ms, %u over 34, turned %u, late %u, apart %u, lost %u\n",
 			    start_ms / 1000, start_ms % 1000, fSecFrames, moving_us ? (uint32_t) (fSecMovingFrames * 1000000ull / moving_us) : 0,
 			    moving_us ? (uint32_t) (fSecMovingFrames * 10000000ull / moving_us % 10) : 0, fSecMovingFrames, moving_us / 1000,
-			    fSecLongest, fSecLate, fSecLate2, gT813Turned);
+			    fSecLongest, fSecLate, fSecLate2, gT813Turned, gT813Late, gT813Apart, (uint32_t) fStatFlushLate);
 		}
 		fSecStart = began;
 		fSecMoving = 0;
