@@ -2036,7 +2036,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	struct msm_gem_submit_cmd * cmds = NULL;
 	uint64_t addresses[GPU_SUBMIT_CMDS];
 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
-	uint64_t began, nanos, again;
+	uint64_t began, nanos, again, t_in, t_lock, t_shown, t_push, t_ring, t_reap;
 	IOReturn ret = kIOReturnBadArgument;
 
 	if (request->nr_cmds == 0 || request->nr_cmds > GPU_SUBMIT_CMDS || request->nr_bos == 0 || request->nr_bos > GPU_SUBMIT_BOS) {
@@ -2056,7 +2056,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		ret = kIOReturnVMError;
 		goto out;
 	}
-	uint64_t t_in = mach_absolute_time(), t_lock, t_shown, t_push, t_ring, t_reap;
+	t_in = mach_absolute_time();
 	IOLockLock(gGPULock);
 	t_lock = mach_absolute_time();
 	/*
