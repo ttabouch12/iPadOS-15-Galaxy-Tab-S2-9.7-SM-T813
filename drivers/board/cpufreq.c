@@ -860,10 +860,10 @@ soc_tenths(unsigned *which)
 
 /*
  * What the A72s run at: Samsung's own table's voltages for this tablet, read from its regulator while its kernel ran (22.12.2026:
- * 0.895 V at 883 MHz, 1.005 at 1382, 1.085 at 1613, 1.155 at 1805: the chip's fuses and its CPR), 10 mV added. All of them at
+ * 0.895 V at 883 MHz, 1.005 at 1382, 1.085 at 1613, 1.155 at 1805, hot), 45 mV added for a cold chip, which needs more. All of them at
  * 1.15 V all the time took the chip past 105 degrees, where the firmware pulls its reset (the time reads 0, everything panics).
  */
-static const struct a72_level { uint32_t l, mv; } a72_levels[] = { { 0, 910 }, { 72, 1015 }, { 84, 1095 }, { 94, 1165 } };
+static const struct a72_level { uint32_t l, mv; } a72_levels[] = { { 0, 950 }, { 72, 1050 }, { 84, 1130 }, { 94, 1165 } };
 #define A72_LEVELS      (sizeof(a72_levels) / sizeof(a72_levels[0]))
 static vm_offset_t a72_out, a72_pll;
 static uint32_t a72_step;               /* the supply's step now: 80 mV and 5 mV each */
