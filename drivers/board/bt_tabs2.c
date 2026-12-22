@@ -266,9 +266,14 @@ download(const char *name, const uint8_t address[6], bool fast)
 				int got = tabs2_receive(event, sizeof(event), 50);
 
 				answer = got > 0 ? bt_qca_segment_answer(event, (unsigned)got) : 0;
+				if (got != 0 && answer <= 0) {
+					say("bt: piece %u: %d: %02x %02x %02x %02x %02x %02x %02x %02x\n", i, got, event[0], event[1], event[2], event[3],
+					    event[4], event[5], event[6], event[7]);
+				}
 			}
 			if (answer <= 0) {
-				say("bt: %s: piece %u %s\n", name, i, answer < 0 ? "refused" : "not answered");
+				say("bt: %s: piece %u %s (SR %#x, RXFS %#x, CTS %u)\n", name, i, answer < 0 ? "refused" : "not answered", rd(SR), rd(RXFS),
+				    rd(tlmm + 2 * 0x1000 + 4) & 1);
 				return false;
 			}
 		}
