@@ -24,6 +24,7 @@
 #include <sys/vnode_internal.h>
 
 #include "kernel.h"
+#include "log.h"
 #include "touch15_dylib.h"
 
 #define TOUCH15 VAR "/hakios/touch15.dylib"
@@ -349,7 +350,7 @@ memory_over(const char *dir, bool flash, vfs_context_t ctx)
 		if (vp != NULLVP) {
 			vnode_put(vp);
 		}
-		printf("var_ram: %s on the eMMC: error %d%s\n", dir, error, error ? ": in memory instead" : kept ? ", as it was left" : ", new");
+		hakios_say("var_ram: %s on the eMMC: error %d%s\n", dir, error, error ? ": in memory instead" : kept ? ", as it was left" : ", new");
 	}
 	if (error) {
 		error = kernel_mount("ramfs", NULLVP, NULLVP, dir, NULL, 0, 0, KERNEL_MOUNT_KMOUNT, ctx);
@@ -480,9 +481,9 @@ sd_folder(__unused void *parameter, __unused wait_result_t w)
 			error = vnode_setattr(vp, &va, ctx);
 			vnode_put(vp);
 		}
-		printf("sd: the card in Files (%s): error %d\n", path, error);
+		hakios_say("sd: the card in Files (%s): error %d\n", path, error);
 	} else {
-		printf("sd: Files has no container: the card is not shown\n");
+		hakios_say("sd: Files has no container: the card is not shown\n");
 	}
 	kfree_data(path, MAXPATHLEN);
 	thread_terminate(current_thread());
