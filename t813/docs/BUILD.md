@@ -6,8 +6,7 @@ These are the steps used here, on Windows with WSL (Ubuntu, clang and ld64.lld 2
 ## You need
 
 - Galaxy Tab S2 9.7 Wi-Fi (SM-T813) with TWRP in the recovery partition, and a backup of your data
-- the iPadOS 15.8.8 (19H422) restore image for iPad Air 2, and Apple's iPhoneOS 16.5 SDK
-- from your own tablet, read in TWRP: `bdwlan30.bin` (Wi-Fi), the `venus` and `adsp` firmware, `a530_pm4.fw` and `a530_pfp.fw`
+- the files from Apple and from your own tablet: [FILES.md](FILES.md) says which, where to get them, and where each one goes
 
 ## Kernel
 
@@ -24,7 +23,8 @@ without the Wi-Fi driver, because one was built that way by mistake.
 
 ## Graphics library
 
-Mesa with the changes in `t813/mesa-patches`, then `glbuild.sh` for `userland/userland/src/eagl.c`, CoreAnimation's OpenGL ES.
+Mesa 26.1.8 with the changes in `t813/mesa-patches` (`mesabuild.sh`), then `glbuild.sh` for `userland/userland/src/eagl.c`, CoreAnimation's
+OpenGL ES. `mkimg.sh` packs both libraries and the firmware into `gl.img`, the small image that goes along with the kernel.
 
 ## Onto the tablet
 

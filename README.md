@@ -3,7 +3,7 @@
 iPadOS 15.8.8 (19H422, the iPad Air 2 build) running natively on a Galaxy Tab S2 9.7 Wi-Fi: Snapdragon 652 (MSM8976), Adreno 510,
 3 GB of RAM. It is not an emulator: Apple's open-source XNU kernel boots on the tablet, with drivers written for its hardware.
 
-**Work in progress. It is not ready for daily use.** The last commit is built but has never run on the tablet.
+**Work in progress. It is not ready for daily use.**
 
 | Home screen | Second page | App Library | Settings |
 |---|---|---|---|
@@ -17,8 +17,18 @@ kept as [README.hakios.md](README.hakios.md). The work for this tablet is the co
 
 ## No Apple or Samsung files here
 
-There is no IPSW, system image, firmware or ready-made boot image in this repository, and none will be added. You need your own copy of
-the iPadOS restore image, and the firmware from your own tablet.
+There is no IPSW, system image, firmware or ready-made boot image in this repository, and none will be added. You get them yourself, and it is
+explained step by step: **[The files you need, and where to get them](t813/docs/FILES.md)**.
+
+In short:
+
+| From | What | How |
+|---|---|---|
+| Apple | iPadOS 15.8.8 (19H422) for iPad Air 2, 5 GB | `python3 t813/tools/get-files.py files` downloads, checks and unpacks it |
+| linux-firmware | Wi-Fi and Bluetooth firmware | the same script |
+| your own tablet | GPU, video, sound and Wi-Fi board files | `t813/tools/pull-firmware.sh`, in TWRP |
+
+You do not need Samsung's firmware package, an Apple account or an iPad.
 
 ## What works
 
@@ -49,10 +59,12 @@ the iPadOS restore image, and the firmware from your own tablet.
   slows down from 74 C and leaves iPadOS for TWRP at 100 C.
 - **Settings crashes** on some pages: CoreImage takes an OpenGL ES path that only the window server has here.
 - The Wi-Fi sign is missing from the status bar, although the network is joined.
+- The wallpaper is black in the newest build (last commit to `userland/touch15`). The screenshots above are from the build before.
 - Control Center's panels are missing. A black square can cover part of the keyboard. The large photo widget stays white.
 
 ## Read next
 
+- [The files you need: Apple, Samsung, Qualcomm](t813/docs/FILES.md)
 - [Building and running it](t813/docs/BUILD.md)
 - [Hardware map, findings and what comes next](t813/docs/NOTES.md)
 - [The live probe](t813/docs/PROBE.md): frame rate, heat, processor use, log, touches and screenshots over USB

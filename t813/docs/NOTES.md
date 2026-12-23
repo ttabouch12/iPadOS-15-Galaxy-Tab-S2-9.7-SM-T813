@@ -1,6 +1,6 @@
 # Hardware map, findings, next steps
 
-State of 22 December 2026, 20:01.
+State of 22 December 2026, 20:18.
 
 ## Hardware
 
@@ -43,18 +43,19 @@ Samsung's kernel in TWRP is a good reference: start a part there, then read its 
   widget's hand, the rest in kernel threads for Wi-Fi, sound and three without a name. 62 to 68 C.
 - **The SD and eMMC driver** turned in a loop while waiting. It now gives the processor away.
 
-## Built, never run
+## Measured since
 
-In the last commit only:
-
-1. The list of disabled services is written at every start. Before, a data volume that was kept held on to the old list.
-2. `SBRendererService` leaves out the missing Metal device. It ended with an exception at every start.
-3. Low resolution: `fbscale=1 glup=1` draws at 1024 x 768, and the GPU enlarges it to the panel. Since heavy frames are bound by the
-   processor, it may help heat more than frame rate. To be measured.
+- **Switching off background services works.** `aggregated`, `duetexpertd`, `mobileassetd`, `homed` and the others no longer start. The first
+  minutes still reach 90 to 92 C, now from SpringBoard and the widgets.
+- **Low resolution brings nothing.** `fbscale=1 glup=1` draws at 1024 x 768 and the GPU enlarges it. Opening and closing Settings ran at 20 to
+  36 fps, against 20 to 30 at full size, with the same heat at rest. iPadOS keeps its scale of 2, so icons and widgets overlap. The
+  processor is the limit, not the pixels.
+- **The wallpaper is black** with this build, at both sizes. The likely cause is `pairs()` in `userland/touch15/touch15.c`: `SBRendererService` no
+  longer ends with an exception, but seems to deliver an empty picture.
 
 ## Next
 
-1. Run the three above. Compare the same `--tap` steps at full and at low resolution.
+1. Take `pairs()` out and see whether the wallpaper comes back.
 2. Settings: `CIContext initWithOptions:` still goes to OpenGL ES with `software_renderer` set, and
    `CI::GLContext::init()` calls through an empty table.
 3. Opening and closing apps: cost of each draw call in the window server.
